@@ -1,4 +1,9 @@
 import { priceReportConfidence, priceReportSource, reportSubmissionSource } from '@/lib/priceProvenance'
+import { toSuburbSlug } from '@/lib/urls'
+
+// Supabase reports an update that matched no row as a success, so every report
+// update here asks for the row back and checks that it got one.
+const NOT_PENDING = 'This report is no longer pending. Reload to see its current status.'
 
 interface ReviewPriceReportArgs {
   id: string | number
@@ -14,10 +19,19 @@ export async function reviewPriceReport(
   const now = nowDate.toISOString()
 
   if (action === 'reject') {
-    await supabase
+    const { data: rejected, error: rejectErr } = await supabase
       .from('price_reports')
       .update({ status: 'rejected', verified_at: now, verified_by: 'admin' })
       .eq('id', id)
+      .eq('status', 'pending')
+      .select('id')
+
+    if (rejectErr) {
+      return { status: 500, body: { error: 'Failed to reject report: ' + rejectErr.message } }
+    }
+    if (!rejected || rejected.length === 0) {
+      return { status: 409, body: { error: NOT_PENDING } }
+    }
 
     return { status: 200, body: { success: true, action: 'rejected' } }
   }
@@ -36,6 +50,12 @@ export async function reviewPriceReport(
     return { status: 404, body: { error: 'Report not found' } }
   }
 
+  // Only a pending report may be approved, so a repeat click on a stale admin
+  // row cannot write the pub a second time.
+  if (report.status !== 'pending') {
+    return { status: 409, body: { error: NOT_PENDING } }
+  }
+
   const submissionSource = reportSubmissionSource(
     report.submission_source,
     report.notes,
@@ -50,10 +70,21 @@ export async function reviewPriceReport(
   }
 
   if (report.report_type === 'outdated_flag' || submissionSource === 'stale_flag') {
-    await supabase
+    const { data: reviewed, error: reviewErr } = await supabase
       .from('price_reports')
       .update({ status: 'reviewed', verified_at: now, verified_by: 'admin' })
       .eq('id', id)
+      .eq('status', 'pending')
+      .select('id')
+
+    // Surface a failed write (for example a status constraint that does not
+    // allow 'reviewed') instead of telling the admin the flag was handled.
+    if (reviewErr) {
+      return { status: 500, body: { error: 'Failed to mark flag reviewed: ' + reviewErr.message } }
+    }
+    if (!reviewed || reviewed.length === 0) {
+      return { status: 409, body: { error: NOT_PENDING } }
+    }
 
     return { status: 200, body: { success: true, action: 'reviewed', pubSlug: target_slug || report.pub_slug } }
   }
@@ -84,7 +115,7 @@ export async function reviewPriceReport(
     .from('pubs')
     .update(updatePayload)
     .eq('slug', slug)
-    .select('slug')
+    .select('slug, suburb')
 
   if (pubErr) {
     return { status: 500, body: { error: 'Failed to update pub: ' + pubErr.message } }
@@ -94,15 +125,23 @@ export async function reviewPriceReport(
     return { status: 404, body: { error: `No pub found with slug "${slug}"` } }
   }
 
+  // The pub row is written from here on. Later failures must still report the
+  // slug so the route expires the caches for the price that did change.
+  const suburb = updatedPubs[0]?.suburb
+  const suburbSlug = typeof suburb === 'string' && suburb.trim() ? toSuburbSlug(suburb) : null
+  const followUpErrors: string[] = []
+
   if (!isHappyHour) {
-    const { data: pub } = await supabase
+    const { data: pub, error: pubIdErr } = await supabase
       .from('pubs')
       .select('id')
       .eq('slug', slug)
       .single()
 
-    if (pub) {
-      await supabase.from('price_history').insert({
+    if (pubIdErr || !pub) {
+      followUpErrors.push('price history was not recorded')
+    } else {
+      const { error: historyErr } = await supabase.from('price_history').insert({
         pub_id: pub.id,
         price: report.reported_price,
         change_type: 'update',
@@ -111,13 +150,32 @@ export async function reviewPriceReport(
         verified_at: now,
         confidence: priceConfidence,
       })
+      if (historyErr) followUpErrors.push('price history was not recorded: ' + historyErr.message)
     }
   }
 
-  await supabase
+  const { data: verified, error: verifyErr } = await supabase
     .from('price_reports')
     .update({ status: 'verified', verified_at: now, verified_by: 'admin' })
     .eq('id', id)
+    .select('id')
+  if (verifyErr) {
+    followUpErrors.push('the report could not be marked verified: ' + verifyErr.message)
+  } else if (!verified || verified.length === 0) {
+    followUpErrors.push('the report could not be marked verified')
+  }
 
-  return { status: 200, body: { success: true, action: 'approved', pubSlug: slug } }
+  if (followUpErrors.length > 0) {
+    return {
+      status: 500,
+      body: {
+        error: `The pub price was updated, but ${followUpErrors.join('; ')}. Do not approve or reject this report again. Reload to see its current status.`,
+        pubUpdated: true,
+        pubSlug: slug,
+        suburbSlug,
+      },
+    }
+  }
+
+  return { status: 200, body: { success: true, action: 'approved', pubSlug: slug, suburbSlug } }
 }
