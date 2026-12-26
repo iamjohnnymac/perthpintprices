@@ -1,7 +1,7 @@
 /**
  * Duplicate-cluster fingerprint guard (issue #80, metric M6).
  *
- * Scans the prerendered pub-page HTML in .next/server/app, reduces each page to
+ * Scans the prerendered pub-page HTML, reduces each page to
  * a value-stripped content shell (see src/lib/pubFingerprint.ts), and asserts
  * the pages span many distinct shells rather than collapsing to one or two thin
  * templates. A standing regression guard for the data-gating model: it quantifies
@@ -11,11 +11,9 @@
  * Exit 0 = healthy; exit 1 = missing/partial output or collapsed shells.
  */
 import { readFileSync } from 'node:fs'
-import { globSync } from 'node:fs'
-import { join } from 'node:path'
 import { pubFingerprint, summariseFingerprints } from '../src/lib/pubFingerprint.ts'
+import { findBuildOutputs } from './build-outputs.mjs'
 
-const BUILD_DIR = '.next/server/app'
 // Tunable floors. Pub-page shells are inherently data-gated (price known/missing,
 // happy hour live/later/none, nearby available, verification tier), so the
 // distinct count is bounded by composition variety, not page count. These floors
@@ -33,9 +31,13 @@ function firstHeading(html) {
 function main() {
   let files
   try {
-    files = globSync(join(BUILD_DIR, '**/*.html'))
-  } catch {
-    console.error('[fingerprint-guard] no build output found — run `next build` first.')
+    files = findBuildOutputs().html
+  } catch (error) {
+    if (error.code === 'ENOENT') {
+      console.error('[fingerprint-guard] no build output found — run `next build` first.')
+    } else {
+      console.error(`[fingerprint-guard] ${error.message}`)
+    }
     return 1
   }
 
