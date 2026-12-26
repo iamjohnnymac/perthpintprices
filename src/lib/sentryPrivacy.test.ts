@@ -10,6 +10,7 @@ describe('Sentry privacy filter', () => {
     assert.equal(sentryDataCollection.cookies, false)
     assert.deepEqual(sentryDataCollection.httpBodies, [])
     assert.deepEqual(sentryDataCollection.genAI, { inputs: false, outputs: false })
+    assert.deepEqual(sentryDataCollection.mcp, { inputs: false, outputs: false })
     assert.equal(sentryDataCollection.stackFrameVariables, false)
     assert.equal(sentryDataCollection.databaseQueryData, false)
     assert.equal(sentryDataCollection.queues, false)
