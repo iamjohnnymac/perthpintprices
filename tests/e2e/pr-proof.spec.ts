@@ -6,7 +6,8 @@ const MAX_CAPTURE_DEVICE_PX = 16384
 
 async function attachProof(page: Page, testInfo: TestInfo, name: string) {
   const { width, scale } = await page.evaluate(() => ({
-    width: document.documentElement.clientWidth,
+    // scrollWidth, not clientWidth: a page that overflows sideways must still show it.
+    width: document.documentElement.scrollWidth,
     scale: window.devicePixelRatio,
   }))
   // The clip is trimmed to the page, so a shorter page is still captured whole.
