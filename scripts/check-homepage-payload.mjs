@@ -1,8 +1,10 @@
 import { stat } from 'node:fs/promises'
+import { findHomepageFiles } from './build-outputs.mjs'
 
+const [htmlFile, rscFile] = findHomepageFiles()
 const budgets = [
-  ['.next/server/app/index.html', 500_000],
-  ['.next/server/app/index.rsc', 425_000],
+  [htmlFile, 500_000],
+  [rscFile, 425_000],
 ]
 
 for (const [file, limit] of budgets) {
