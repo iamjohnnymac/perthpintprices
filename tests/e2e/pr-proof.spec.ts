@@ -1,7 +1,19 @@
 import { expect, test, type Page, type TestInfo } from '@playwright/test'
 
+// Chromium fails a capture far taller than this many device pixels (mobile
+// /happy-hour). 16,384 is the assumed limit: 16,209 passes, 207,301 does not.
+const MAX_CAPTURE_DEVICE_PX = 16384
+
 async function attachProof(page: Page, testInfo: TestInfo, name: string) {
-  const screenshot = await page.screenshot({ fullPage: true })
+  const { width, scale } = await page.evaluate(() => ({
+    width: document.documentElement.clientWidth,
+    scale: window.devicePixelRatio,
+  }))
+  // The clip is trimmed to the page, so a shorter page is still captured whole.
+  const screenshot = await page.screenshot({
+    fullPage: true,
+    clip: { x: 0, y: 0, width, height: Math.floor(MAX_CAPTURE_DEVICE_PX / scale) },
+  })
 
   await testInfo.attach(`${testInfo.project.name} ${name}`, {
     body: screenshot,
