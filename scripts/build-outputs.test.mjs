@@ -6,6 +6,8 @@ import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+// check:fingerprints runs under tsx because the guard imports a .ts module.
+const tsx = import.meta.resolve('tsx')
 const classic = '.next/server/app'
 const adapter = '.next/server/route-cache/APP_PAGE'
 
@@ -24,7 +26,8 @@ function fixture(t) {
     },
     check(guard, status, message) {
       const script = fileURLToPath(new URL(`./check-${guard}.mjs`, import.meta.url))
-      const result = spawnSync(process.execPath, [script], { cwd, encoding: 'utf8' })
+      const args = guard === 'pub-fingerprints' ? ['--import', tsx, script] : [script]
+      const result = spawnSync(process.execPath, args, { cwd, encoding: 'utf8' })
       if (result.error) throw result.error
       const output = result.stdout + result.stderr
       assert.equal(result.status, status, output)
@@ -67,9 +70,23 @@ test('both guards reject HTML in both layouts', (t) => {
   const { write, check } = fixture(t)
   write(join(classic, 'index.html'), '')
   write(join(adapterRoot('a'), 'index.html'), '')
-  check('pub-fingerprints', 1, /HTML found in both/)
-  check('homepage-payload', 1, /HTML found in both/)
+  check('pub-fingerprints', 1, /output found in both/)
+  check('homepage-payload', 1, /output found in both/)
 })
+
+for (const [complete, stray] of [
+  [classic, adapterRoot('a')],
+  [adapterRoot('a'), classic],
+]) {
+  test(`both guards reject a stray RSC payload in ${stray === classic ? 'classic' : 'adapter'} output`, (t) => {
+    const { write, check } = fixture(t)
+    write(join(complete, 'index.html'), '<h1>Home</h1>')
+    write(join(complete, 'index.rsc'), 'homepage payload')
+    write(join(stray, 'index.rsc'), Buffer.alloc(425_001))
+    check('pub-fingerprints', 1, /output found in both/)
+    check('homepage-payload', 1, /output found in both/)
+  })
+}
 
 test('both guards reject missing build output', (t) => {
   const { check } = fixture(t)
@@ -92,4 +109,11 @@ test('homepage guard rejects duplicated adapter homepage files', (t) => {
 
   write(join(adapterRoot('b'), 'index.html'), '')
   check('homepage-payload', 1, /homepage index\.html; found 2/)
+})
+
+test('homepage guard rejects homepage files split across adapter directories', (t) => {
+  const { write, check } = fixture(t)
+  write(join(adapterRoot('a'), 'index.html'), '')
+  write(join(adapterRoot('b'), 'index.rsc'), '')
+  check('homepage-payload', 1, /different directories/)
 })
