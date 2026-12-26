@@ -26,31 +26,36 @@ describe('admin review authentication', () => {
 type ReportRow = Record<string, unknown>
 type PubRow = { slug: string; suburb: string | null }
 /** A write the double should fail, e.g. 'price_reports.update' or 'price_history.insert'. */
-type FailingWrite = 'price_reports.update' | 'price_history.insert'
+type FailingWrite = 'price_reports.update' | 'price_reports.update.no-rows' | 'price_history.insert'
 
 /**
- * Minimal service-client double: passes the admin limiter, serves one price
- * report, and answers the pubs update with the rows a real update would
- * return, limited to the columns the caller selected.
+ * Minimal service-client double: passes the admin limiter and holds one price
+ * report and some pubs. Like Supabase, an update returns the rows its filters
+ * matched (limited to the selected columns, or null when nothing was selected)
+ * and treats matching no row as a success. Report updates change the stored
+ * report, so a second request sees the status the first one left.
  */
 function reviewClient(report: ReportRow, pubs: PubRow[], failing: FailingWrite[] = []) {
+  const reportRow: ReportRow = { status: 'pending', ...report }
   const pubUpdates: Array<{ slug: unknown; payload: Record<string, unknown> }> = []
   const reportUpdates: Array<Record<string, unknown>> = []
-  const fail = (write: string) => (failing as string[]).includes(write)
+  const failingWrites = failing as string[]
+  const fail = (write: string) => failingWrites.includes(write)
     ? { message: `simulated ${write} failure` }
     : null
 
   function query(table: string) {
     let updatePayload: Record<string, unknown> | null = null
-    let slugFilter: unknown = null
-    let columns = '*'
-    const project = (row: Record<string, unknown>) => columns === '*'
+    const filters: Record<string, unknown> = {}
+    let columns: string | null = null
+    const project = (row: Record<string, unknown>) => !columns || columns === '*'
       ? row
       : Object.fromEntries(columns.split(',').map(column => [column.trim(), row[column.trim()]]))
-    const rows = () => {
-      if (table === 'price_reports') return [report].map(project)
-      if (table === 'pubs') return pubs.filter(pub => pub.slug === slugFilter).map(pub => project({ id: 1, ...pub }))
-      return []
+    const matching = (): Array<Record<string, unknown>> => {
+      const source: Array<Record<string, unknown>> = table === 'price_reports'
+        ? [reportRow]
+        : table === 'pubs' ? pubs.map(pub => ({ id: 1, ...pub })) : []
+      return source.filter(row => Object.entries(filters).every(([column, value]) => row[column] === value))
     }
     const builder = {
       select(selected = '*') {
@@ -64,19 +69,23 @@ function reviewClient(report: ReportRow, pubs: PubRow[], failing: FailingWrite[]
         return builder
       },
       eq(column: string, value: unknown) {
-        if (column === 'slug') {
-          slugFilter = value
-          if (table === 'pubs' && updatePayload) pubUpdates.push({ slug: value, payload: updatePayload })
+        filters[column] = value
+        if (column === 'slug' && table === 'pubs' && updatePayload) {
+          pubUpdates.push({ slug: value, payload: updatePayload })
         }
         return builder
       },
       async single() {
-        const [row] = rows()
+        const [row] = matching().map(project)
         return row ? { data: row, error: null } : { data: null, error: { message: 'not found' } }
       },
       then(resolve: (value: { data: unknown[] | null; error: { message: string } | null }) => unknown) {
-        const error = updatePayload ? fail(`${table}.update`) : null
-        return Promise.resolve(error ? { data: null, error } : { data: rows(), error: null }).then(resolve)
+        if (!updatePayload) return Promise.resolve({ data: matching().map(project), error: null }).then(resolve)
+        const error = fail(`${table}.update`)
+        if (error) return Promise.resolve({ data: null, error }).then(resolve)
+        const hits = failingWrites.includes(`${table}.update.no-rows`) ? [] : matching()
+        if (table === 'price_reports') hits.forEach(row => Object.assign(row, updatePayload))
+        return Promise.resolve({ data: columns ? hits.map(project) : null, error: null }).then(resolve)
       },
     }
     return builder
@@ -99,9 +108,9 @@ async function reviewPrice(
   pubs: PubRow[],
   body: Record<string, unknown>,
   failing: FailingWrite[] = [],
+  client = reviewClient(report, pubs, failing),
 ) {
   process.env.ADMIN_PASSWORD = 'correct-password'
-  const client = reviewClient(report, pubs, failing)
   const tags: string[] = []
   const paths: string[] = []
   const response = await handleAdminReview(new NextRequest('http://localhost/api/admin/review', {
@@ -222,7 +231,7 @@ describe('admin price report write failures', () => {
     assert.match((await response.json()).error, /Failed to reject report/)
   })
 
-  it('says the price changed, and still expires the caches, when the report stays pending', async () => {
+  it('says the price changed, and still expires the caches, when the report cannot be marked verified', async () => {
     const { response, tags, paths, pubUpdates } = await reviewPrice(
       regularReport, [haynes], { action: 'approve' }, ['price_reports.update'],
     )
@@ -230,7 +239,7 @@ describe('admin price report write failures', () => {
 
     assert.equal(response.status, 500)
     assert.equal(pubUpdates[0].payload.price, 9)
-    assert.match(body.error, /pub price was updated.*report is still pending.*Do not approve this report again/)
+    assert.match(body.error, /pub price was updated.*report could not be marked verified: simulated.*Do not approve or reject this report again/)
     assert.equal(body.pubUpdated, true)
     assert.deepEqual(tags, ['pubs', 'pub:haynes-bar-and-grill'])
     assert.deepEqual(paths, ['/armadale/haynes-bar-and-grill', '/armadale'])
@@ -246,5 +255,76 @@ describe('admin price report write failures', () => {
     assert.match(body.error, /price history was not recorded/)
     assert.equal(reportUpdates[0].status, 'verified')
     assert.deepEqual(tags, ['pubs', 'pub:haynes-bar-and-grill'])
+  })
+})
+
+describe('admin price report updates that match no pending report', () => {
+  const staleFlag = { ...regularReport, report_type: 'outdated_flag', submission_source: 'stale_flag' }
+
+  it('refuses to approve a report that is already resolved, without writing the pub', async () => {
+    for (const status of ['verified', 'rejected', 'reviewed']) {
+      const { response, pubUpdates, reportUpdates, tags, paths } = await reviewPrice(
+        { ...regularReport, status }, [haynes], { action: 'approve' },
+      )
+
+      assert.equal(response.status, 409)
+      assert.match((await response.json()).error, /no longer pending/)
+      assert.deepEqual([pubUpdates, reportUpdates, tags, paths], [[], [], [], []])
+    }
+  })
+
+  it('does not write the pub again on a repeat click after a partial failure', async () => {
+    const client = reviewClient(regularReport, [haynes], ['price_history.insert'])
+    const first = await reviewPrice(regularReport, [haynes], { action: 'approve' }, [], client)
+    assert.equal(first.response.status, 500)
+    assert.equal((await first.response.json()).pubUpdated, true)
+    assert.equal(client.pubUpdates.length, 1)
+
+    const second = await reviewPrice(regularReport, [haynes], { action: 'approve' }, [], client)
+    assert.equal(second.response.status, 409)
+    assert.equal(client.pubUpdates.length, 1)
+    assert.deepEqual([second.tags, second.paths], [[], []])
+
+    const reject = await reviewPrice(regularReport, [haynes], { action: 'reject' }, [], client)
+    assert.equal(reject.response.status, 409)
+  })
+
+  it('does not report a rejection that changed no report', async () => {
+    const alreadyVerified = await reviewPrice(
+      { ...regularReport, status: 'verified' }, [haynes], { action: 'reject' },
+    )
+    assert.equal(alreadyVerified.response.status, 409)
+    assert.equal((await alreadyVerified.response.json()).success, undefined)
+
+    const vanished = await reviewPrice(
+      regularReport, [haynes], { action: 'reject' }, ['price_reports.update.no-rows'],
+    )
+    assert.equal(vanished.response.status, 409)
+  })
+
+  it('does not report a stale flag as reviewed when no report was updated', async () => {
+    const { response, pubUpdates, tags } = await reviewPrice(
+      staleFlag, [haynes], { action: 'approve' }, ['price_reports.update.no-rows'],
+    )
+
+    assert.equal(response.status, 409)
+    assert.equal((await response.json()).success, undefined)
+    assert.deepEqual([pubUpdates, tags], [[], []])
+  })
+
+  it('treats a verification that changed no report as a partial failure', async () => {
+    for (const report of [regularReport, { ...regularReport, report_type: 'happy_hour_report' }]) {
+      const { response, pubUpdates, tags, paths } = await reviewPrice(
+        report, [haynes], { action: 'approve' }, ['price_reports.update.no-rows'],
+      )
+      const body = await response.json()
+
+      assert.equal(response.status, 500)
+      assert.equal(pubUpdates.length, 1)
+      assert.equal(body.pubUpdated, true)
+      assert.match(body.error, /pub price was updated.*report could not be marked verified/)
+      assert.deepEqual(tags, ['pubs', 'pub:haynes-bar-and-grill'])
+      assert.deepEqual(paths, ['/armadale/haynes-bar-and-grill', '/armadale'])
+    }
   })
 })
