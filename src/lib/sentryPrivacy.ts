@@ -1,6 +1,8 @@
-import type { DataCollection } from '@sentry/core'
+import type { ExhaustiveDataCollection } from '@sentry/core'
 import type { ErrorEvent } from '@sentry/nextjs'
 
+// Every category is named. An SDK update that adds one fails the type-check
+// until someone decides on it here (Sentry 11.29 added `mcp`, on by default).
 export const sentryDataCollection = {
   userInfo: false,
   cookies: false,
@@ -11,11 +13,14 @@ export const sentryDataCollection = {
   httpBodies: [],
   urlQueryParams: false,
   genAI: { inputs: false, outputs: false },
+  mcp: { inputs: false, outputs: false },
   databaseQueryData: false,
   queues: false,
   graphQL: { document: false, variables: false },
   stackFrameVariables: false,
-} satisfies DataCollection
+  // Lines of our own source around a stack frame; the SDK default.
+  frameContextLines: 5,
+} satisfies ExhaustiveDataCollection
 
 export function scrubSentryEvent(event: ErrorEvent): ErrorEvent {
   if (event.request?.headers) {
