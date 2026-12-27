@@ -28,7 +28,7 @@ Historical SEO strategy, not current implementation guidance. Use `AGENTS.md`, `
 
 Confirmed permanent closures, duplicates, invalid rows, redirects (including `/guides` and `/insights`), 404/410, admin, API and signal URLs are excluded. Price verification and freshness never affect pub membership.
 
-`lastModified` is source-based: articles use their content record; editorial routes use explicit real-change dates; live-data routes use eligible pub data; pubs use their own `last_verified` → `updated_at` → `last_updated`; and suburbs use the latest eligible venue date. Missing/invalid pub dates use the documented fixed fallback, while a suburb without a valid venue date falls back to the latest eligible inventory date and then the same fixed fallback. Confirmed closures cannot advance freshness.
+`lastModified` is source-based: articles use their content record; editorial routes use explicit real-change dates; live-data routes use eligible pub data; pubs use the later of their own `last_verified` and `updated_at`, then `last_updated`; and suburbs use the latest eligible venue date. Missing/invalid pub dates use the documented fixed fallback, while a suburb without a valid venue date falls back to the latest eligible inventory date and then the same fixed fallback. Confirmed closures cannot advance freshness.
 
 ### Robots (`src/app/robots.ts`)
 

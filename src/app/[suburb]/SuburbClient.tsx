@@ -205,7 +205,7 @@ export default function SuburbClient({ suburb, pubs, nearbySuburbs, perthAvgPric
                   <th className="px-3 py-2.5 text-left font-bold w-[40px]">#</th>
                   <th className="px-3 py-2.5 text-left font-bold">Venue</th>
                   <th className="px-3 py-2.5 text-center font-bold whitespace-nowrap w-[90px]">Pint Price</th>
-                  <th className="px-3 py-2.5 text-center font-bold whitespace-nowrap hidden lg:table-cell w-[100px]">Status</th>
+                  <th className="px-3 py-2.5 text-center font-bold whitespace-nowrap hidden lg:table-cell w-[120px]">Status</th>
                   <th className="px-3 py-2.5 text-left font-bold hidden md:table-cell whitespace-nowrap w-[150px]">Happy Hour</th>
                 </tr>
               </thead>
