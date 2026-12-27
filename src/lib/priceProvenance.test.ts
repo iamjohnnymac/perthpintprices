@@ -8,6 +8,7 @@ import {
   priceReportConfidence,
   priceReportSource,
   reportSubmissionSource,
+  reportSubmissionSourceLabel,
 } from './priceProvenance'
 
 describe('price provenance helpers', () => {
@@ -48,6 +49,19 @@ describe('price provenance helpers', () => {
     assert.equal(priceReportConfidence({ submission_source: 'official_menu' }), 'medium')
     assert.equal(priceReportConfidence({ submission_source: 'community_bounty' }), 'low')
     assert.equal(priceReportConfidence({ submission_source: 'community_bounty', evidence_text: 'Photo shows $9' }), 'medium')
+  })
+
+  it('labels the unpriced-venue report source for the admin queue without changing other sources', () => {
+    assert.equal(reportSubmissionSourceLabel('tier_c_report_hero'), 'Community report · previously unpriced')
+    assert.equal(reportSubmissionSourceLabel('tier-c-report-hero'), 'Community report · previously unpriced')
+    assert.equal(reportSubmissionSourceLabel('manual'), 'manual')
+    assert.equal(reportSubmissionSourceLabel('menu_scan'), 'menu scan')
+    assert.equal(reportSubmissionSourceLabel('official_menu'), 'official menu')
+    assert.equal(reportSubmissionSourceLabel('aggregator_lead'), 'aggregator lead')
+    assert.equal(reportSubmissionSourceLabel('some_future_source'), 'some future source')
+    assert.equal(priceReportSource({ submission_source: 'tier_c_report_hero' }), 'crowdsourced')
+    assert.equal(priceReportConfidence({ submission_source: 'tier_c_report_hero' }), 'medium')
+    assert.equal(describePriceSource('tier_c_report_hero'), 'by a local')
   })
 
   it('renders short source phrases for the pub page', () => {

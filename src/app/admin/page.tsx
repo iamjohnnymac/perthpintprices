@@ -10,6 +10,7 @@ import {
 import AndrewTestCall from './AndrewTestCall'
 
 import type { GooglePlaceMatch } from '@/lib/googlePlaces'
+import { reportSubmissionSourceLabel } from '@/lib/priceProvenance'
 
 /* ================================================================
    TYPES
@@ -682,7 +683,7 @@ function ReportsTab({ data, password, onRefresh }: { data: DashboardData; passwo
                         <span className="font-mono text-[0.65rem] text-gray-mid">by {r.reporter}</span>
                         {r.submissionSource && r.submissionSource !== 'stale_flag' && (
                           <span className="font-mono text-[0.6rem] font-bold uppercase tracking-[0.05em] text-amber">
-                            {r.submissionSource.replace(/_/g, ' ')}
+                            {reportSubmissionSourceLabel(r.submissionSource)}
                           </span>
                         )}
                       </div>

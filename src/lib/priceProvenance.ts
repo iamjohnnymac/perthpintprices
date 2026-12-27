@@ -108,6 +108,14 @@ export function priceReportConfidence(input: ReportProvenanceInput | unknown, no
   return 'medium'
 }
 
+// Admin display label only: the stored submission source is unchanged.
+export function reportSubmissionSourceLabel(source: string): string {
+  if (normalizeReportSubmissionSource(source) === 'tier_c_report_hero') {
+    return 'Community report · previously unpriced'
+  }
+  return source.replace(/_/g, ' ')
+}
+
 export function describePriceSource(source: string | null | undefined): string | null {
   if (!source) return null
   const normalized = source.trim().toLowerCase()
