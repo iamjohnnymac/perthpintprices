@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { fetchLatestPriceSnapshot } from '@/lib/priceSnapshots'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { authenticateAdminRequest } from '@/lib/adminAuth'
+import { priceReportKind, priceReportValues, PUB_STATE_COLUMNS, toPubState } from '@/lib/priceReportApproval'
 
 export const dynamic = 'force-dynamic'
 export const revalidate = 0
@@ -35,7 +36,7 @@ export async function handleAdminStats(request: NextRequest, deps: AdminStatsDep
       pubSubmissionsResult,
     ] = await Promise.all([
       // Total pubs and breakdown
-      supabase.from('pubs').select('id, slug, name, price, suburb, price_verified, last_verified, last_updated, cozy_pub, sunset_spot, kid_friendly, has_tab, happy_hour_price, happy_hour_days, vibe_tag', { count: 'exact' }),
+      supabase.from('pubs').select(`${PUB_STATE_COLUMNS.join(', ')}, vibe_tag`, { count: 'exact' }),
       // Latest snapshot
       fetchLatestPriceSnapshot(supabase),
       // Recent price changes
@@ -66,7 +67,8 @@ export async function handleAdminStats(request: NextRequest, deps: AdminStatsDep
       supabase.from('pub_submissions').select('*', { count: 'exact' }).order('created_at', { ascending: false }).limit(20),
     ])
 
-    const pubs = pubsResult.data || []
+    const pubs = (pubsResult.data || []) as unknown as Array<Record<string, any>>
+    const now = new Date()
     const pricedPubs = pubs.filter(p => p.price && p.price > 0)
     const prices = pricedPubs.map(p => p.price)
     const avgPrice = prices.length > 0 ? prices.reduce((a: number, b: number) => a + b, 0) / prices.length : 0
@@ -123,6 +125,9 @@ export async function handleAdminStats(request: NextRequest, deps: AdminStatsDep
           observedAt: r.observed_at || null,
           status: r.status,
           createdAt: r.created_at,
+          kind: priceReportKind(r),
+          // What approving would write, from the function the approval itself uses.
+          values: r.status === 'pending' ? priceReportValues(r, now) : null,
         })),
       },
       snapshot: snapshotResult || null,
@@ -173,8 +178,10 @@ export async function handleAdminStats(request: NextRequest, deps: AdminStatsDep
           createdAt: s.created_at,
         })),
       },
-      pubsList: pubs.map((p: any) => ({ slug: p.slug, name: p.name })).sort((a: any, b: any) => a.name.localeCompare(b.name)),
-      generatedAt: new Date().toISOString(),
+      // Each pub as it stands now. The admin sends it back with an approval, so a
+      // pub that has changed since is refused.
+      pubsList: pubs.map(toPubState).sort((a, b) => a.identity.name.localeCompare(b.identity.name)),
+      generatedAt: now.toISOString(),
     })
   } catch (error: any) {
     return NextResponse.json({ error: error.message }, { status: 500 })

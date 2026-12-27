@@ -34,6 +34,8 @@ import type { Pub } from '@/types/pub'
 
 const REVALIDATE_SECONDS = 3600
 export const PUBS_CACHE_TAG = 'pubs'
+/** The pub detail page's own list of verified prices, used on unpriced pages. */
+export const VERIFIED_PRICE_PUBS_CACHE_TAG = 'verified-price-pubs'
 
 const cachedPubListRows = unstable_cache(fetchPubListRows, ['pubs:list-rows'], {
   revalidate: REVALIDATE_SECONDS,

@@ -168,7 +168,12 @@ const STORED_TIMESTAMP = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:
 // Reads a stored timestamp without Date(): whole seconds since the epoch in
 // milliseconds, plus the fraction of a second as text. Null when the text is
 // not a real moment (30 February, hour 24, an offset past 15:59).
-function readStoredTimestamp(value: unknown): { seconds: number; fraction: string } | null {
+interface StoredTimestamp {
+  seconds: number
+  fraction: string
+}
+
+function readStoredTimestamp(value: unknown): StoredTimestamp | null {
   if (typeof value !== 'string') return null
   const match = STORED_TIMESTAMP.exec(value)
   if (!match) return null
@@ -186,27 +191,38 @@ function readStoredTimestamp(value: unknown): { seconds: number; fraction: strin
   return { seconds: local.getTime() - (match[8] === '-' ? -offset : offset), fraction: match[7] ?? '' }
 }
 
-// The public checked date of an approved price report is the report's recorded
-// date. The admin sees that date on the queue row and accepts it by approving,
-// the same way the price is accepted: nothing here proves when a report really
-// arrived. Returns the stored text unchanged, so the pub keeps the same instant
-// to the microsecond. A missing, malformed, impossible or future value gives
-// null, and such a report cannot be approved.
-export function reportCheckedAt(createdAt: unknown, now: Date): string | null {
-  const stored = readStoredTimestamp(createdAt)
-  if (!stored) return null
+// Whole seconds first, then the fraction as text, so one microsecond counts.
+function isLater(a: StoredTimestamp, b: StoredTimestamp): boolean {
+  if (a.seconds !== b.seconds) return a.seconds > b.seconds
+  const width = Math.max(a.fraction.length, b.fraction.length)
+  return a.fraction.padEnd(width, '0') > b.fraction.padEnd(width, '0')
+}
 
-  // Whole seconds first, then the fraction as text, so a value one microsecond
-  // after now still counts as the future.
-  const nowMs = now.getTime()
-  const nowSeconds = Math.floor(nowMs / 1000) * 1000
-  if (stored.seconds > nowSeconds) return null
-  if (stored.seconds === nowSeconds) {
-    const nowFraction = String(nowMs - nowSeconds).padStart(3, '0')
-    const width = Math.max(stored.fraction.length, nowFraction.length)
-    if (stored.fraction.padEnd(width, '0') > nowFraction.padEnd(width, '0')) return null
-  }
-  return createdAt as string
+// A stored timestamp that can stand as a checked date. Returns the stored text
+// unchanged, so the pub keeps the same instant to the microsecond. A missing,
+// malformed, impossible or future value gives null.
+export function reportCheckedAt(recordedAt: unknown, now: Date): string | null {
+  const stored = readStoredTimestamp(recordedAt)
+  if (!stored || isLater(stored, readStoredTimestamp(now.toISOString())!)) return null
+  return recordedAt as string
+}
+
+// The public checked date of an approved price report: the report's recorded
+// arrival, or for an official menu the time the menu was read, when that is
+// recorded and no later than the arrival. The admin sees this date on the queue
+// row and accepts it by approving, the same way the price is accepted: nothing
+// here proves when a report really arrived. Null means the report cannot be
+// approved. review_price_report() in the database refuses any other date.
+export function priceReportCheckedAt(
+  report: ReportProvenanceInput & { created_at?: unknown; observed_at?: unknown },
+  now: Date,
+): string | null {
+  const arrivedAt = reportCheckedAt(report.created_at, now)
+  if (!arrivedAt || priceReportSource(report) !== 'official_menu') return arrivedAt
+  const observed = readStoredTimestamp(report.observed_at)
+  return observed && !isLater(observed, readStoredTimestamp(arrivedAt)!)
+    ? report.observed_at as string
+    : arrivedAt
 }
 
 /** A checked date as the pub page prints it: Perth calendar day, with the year. */

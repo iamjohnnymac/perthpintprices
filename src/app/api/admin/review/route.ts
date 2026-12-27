@@ -3,7 +3,7 @@ import { revalidatePath, revalidateTag } from 'next/cache'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { reviewPriceReport } from './priceReportReview'
 import { reviewPubSubmission } from './pubSubmissionReview'
-import { PUBS_CACHE_TAG } from '@/lib/cachedPubs'
+import { PUBS_CACHE_TAG, VERIFIED_PRICE_PUBS_CACHE_TAG } from '@/lib/cachedPubs'
 import { authenticateAdminRequest } from '@/lib/adminAuth'
 
 export const dynamic = 'force-dynamic'
@@ -22,7 +22,7 @@ export async function handleAdminReview(request: NextRequest, deps: AdminReviewD
   const expirePath = deps.revalidatePath ?? revalidatePath
 
   const body = await request.json()
-  const { type, id, action, target_slug, place_id } = body
+  const { type, id, action, target_slug, place_id, expected_identity, expected_before } = body
 
   if (!type || !id || !action) {
     return NextResponse.json({ error: 'Missing type, id, or action' }, { status: 400 })
@@ -30,23 +30,39 @@ export async function handleAdminReview(request: NextRequest, deps: AdminReviewD
 
   try {
     if (type === 'price_report') {
-      const result = await reviewPriceReport(supabase, { id, action, target_slug })
-      const pubWritten = (result.status === 200 && result.body.action === 'approved')
-        || result.body.pubUpdated === true
-      if (pubWritten) {
-        // The pubs table changed (also when a later step failed and the admin
-        // gets an error). The list pages read the shared `pubs` cache; the pub
-        // detail page reads its own `pub:<slug>` entry. Expire both, or the
-        // detail page shows the old price for up to an hour after the lists
+      const result = await reviewPriceReport(supabase, { id, action, target_slug, expected_identity, expected_before })
+      if ('suburbSlug' in result.body) {
+        // Only an applied approval carries a suburb slug: the pubs table changed.
+        // The list pages read the shared `pubs` cache; the pub detail page reads
+        // its own `pub:<slug>` entry, and unpriced pages a third list. Expire all
+        // three, or a page shows the old price for up to an hour after the others
         // have moved on.
         const { pubSlug, suburbSlug } = result.body
-        expireTag(PUBS_CACHE_TAG, 'max')
-        if (pubSlug) {
-          expireTag(`pub:${pubSlug}`, 'max')
-          if (suburbSlug) {
-            expirePath(`/${suburbSlug}/${pubSlug}`)
-            expirePath(`/${suburbSlug}`)
+        const refreshes = [
+          () => expireTag(PUBS_CACHE_TAG, 'max'),
+          () => expireTag(`pub:${pubSlug}`, 'max'),
+          () => expireTag(VERIFIED_PRICE_PUBS_CACHE_TAG, 'max'),
+          ...(suburbSlug
+            ? [() => expirePath(`/${suburbSlug}/${pubSlug}`), () => expirePath(`/${suburbSlug}`)]
+            : []),
+        ]
+        // The price is committed by now. A refresh that fails must not read as a
+        // failed save, or stop the others.
+        let refreshFailed = false
+        for (const refresh of refreshes) {
+          try {
+            refresh()
+          } catch (error) {
+            refreshFailed = true
+            console.error('[admin review] cache refresh failed', error)
           }
+        }
+        if (refreshFailed) {
+          return NextResponse.json({
+            ...result.body,
+            refreshFailed: true,
+            warning: 'The price was saved, but refreshing the site failed. Public pages can show the old price for an hour or so. Do not approve it again.',
+          })
         }
       }
       return NextResponse.json(result.body, { status: result.status })

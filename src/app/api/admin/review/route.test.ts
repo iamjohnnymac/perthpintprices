@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { NextRequest } from 'next/server'
-import { formatCheckedDate, reportCheckedAt } from '@/lib/priceProvenance'
+import { toPubState } from '@/lib/priceReportApproval'
+import { handleAdminStats } from '../stats/route'
 import { handleAdminReview } from './route'
 
 describe('admin review authentication', () => {
@@ -24,476 +25,498 @@ describe('admin review authentication', () => {
   })
 })
 
-type ReportRow = Record<string, unknown>
-type PubRow = { slug: string; suburb: string | null }
-/** A write the double should fail, e.g. 'price_reports.update' or 'price_history.insert'. */
-type FailingWrite = 'price_reports.update' | 'price_reports.update.no-rows' | 'price_history.insert'
+type Row = Record<string, unknown>
+type RpcAnswer = { data: unknown; error: { code?: string; message: string } | null }
 
-/**
- * Minimal service-client double: passes the admin limiter and holds one price
- * report and some pubs. Like Supabase, an update returns the rows its filters
- * matched (limited to the selected columns, or null when nothing was selected)
- * and treats matching no row as a success. Report updates change the stored
- * report, so a second request sees the status the first one left.
- */
-function reviewClient(report: ReportRow, pubs: PubRow[], failing: FailingWrite[] = []) {
-  const reportRow: ReportRow = { status: 'pending', ...report }
-  const pubUpdates: Array<{ slug: unknown; payload: Record<string, unknown> }> = []
-  const reportUpdates: Array<Record<string, unknown>> = []
-  const historyInserts: Array<Record<string, unknown>> = []
-  const failingWrites = failing as string[]
-  const fail = (write: string) => failingWrites.includes(write)
-    ? { message: `simulated ${write} failure` }
-    : null
+const REPORT_ID = '00000000-0000-4000-8000-000000000001'
+const ARRIVED = '2026-12-13T03:20:00.123456+00:00'
+const OBSERVED = '2026-12-11T09:30:00.654321+00:00'
 
-  function query(table: string) {
-    let updatePayload: Record<string, unknown> | null = null
-    const filters: Record<string, unknown> = {}
-    let columns: string | null = null
-    const project = (row: Record<string, unknown>) => !columns || columns === '*'
-      ? row
-      : Object.fromEntries(columns.split(',').map(column => [column.trim(), row[column.trim()]]))
-    const matching = (): Array<Record<string, unknown>> => {
-      const source: Array<Record<string, unknown>> = table === 'price_reports'
-        ? [reportRow]
-        : table === 'pubs' ? pubs.map(pub => ({ id: 1, ...pub })) : []
-      return source.filter(row => Object.entries(filters).every(([column, value]) => row[column] === value))
-    }
-    const builder = {
-      select(selected = '*') {
-        columns = selected
-        return builder
-      },
-      insert: async (row: Record<string, unknown>) => {
-        if (table === 'price_history') historyInserts.push(row)
-        return { data: null, error: fail(`${table}.insert`) }
-      },
-      update(payload: Record<string, unknown>) {
-        updatePayload = payload
-        if (table === 'price_reports') reportUpdates.push(payload)
-        return builder
-      },
-      eq(column: string, value: unknown) {
-        filters[column] = value
-        if (column === 'slug' && table === 'pubs' && updatePayload) {
-          pubUpdates.push({ slug: value, payload: updatePayload })
-        }
-        return builder
-      },
-      async single() {
-        const [row] = matching().map(project)
-        return row ? { data: row, error: null } : { data: null, error: { message: 'not found' } }
-      },
-      then(resolve: (value: { data: unknown[] | null; error: { message: string } | null }) => unknown) {
-        if (!updatePayload) return Promise.resolve({ data: matching().map(project), error: null }).then(resolve)
-        const error = fail(`${table}.update`)
-        if (error) return Promise.resolve({ data: null, error }).then(resolve)
-        const hits = failingWrites.includes(`${table}.update.no-rows`) ? [] : matching()
-        if (table === 'price_reports') hits.forEach(row => Object.assign(row, updatePayload))
-        return Promise.resolve({ data: columns ? hits.map(project) : null, error: null }).then(resolve)
-      },
-    }
-    return builder
-  }
-
-  return {
-    pubUpdates,
-    reportUpdates,
-    historyInserts,
-    async rpc(name: string) {
-      return name === 'reserve_admin_auth_attempt'
-        ? { data: { allowed: true }, error: null }
-        : { data: null, error: null }
-    },
-    from: (table: string) => query(table),
-  }
+const haynes = {
+  id: 7,
+  slug: 'haynes-bar-and-grill',
+  name: 'Haynes Bar and Grill',
+  suburb: 'Armadale',
+  price: 11.5,
+  price_verified: true,
+  price_source: 'crowdsourced',
+  price_confidence: 'medium',
+  last_verified: '2026-06-02T04:05:06.789012+00:00',
+  price_verified_at: '2026-06-02T04:05:06.789012+00:00',
+  beer_type: null,
+  last_updated: '2026-06-03',
+  updated_at: null,
+  happy_hour_price: 8,
 }
-
-async function reviewPrice(
-  report: ReportRow,
-  pubs: PubRow[],
-  body: Record<string, unknown>,
-  failing: FailingWrite[] = [],
-  client = reviewClient(report, pubs, failing),
-) {
-  process.env.ADMIN_PASSWORD = 'correct-password'
-  const tags: string[] = []
-  const paths: string[] = []
-  const response = await handleAdminReview(new NextRequest('http://localhost/api/admin/review', {
-    method: 'POST',
-    headers: { authorization: 'Bearer correct-password', 'x-forwarded-for': '192.0.2.4' },
-    body: JSON.stringify({ type: 'price_report', id: 'report-1', ...body }),
-  }), {
-    getServiceClient: () => client as never,
-    revalidateTag: tag => { tags.push(tag) },
-    revalidatePath: path => { paths.push(path) },
-  })
-  return {
-    response,
-    tags,
-    paths,
-    pubUpdates: client.pubUpdates,
-    reportUpdates: client.reportUpdates,
-    historyInserts: client.historyInserts,
-  }
-}
-
-const haynes = { slug: 'haynes-bar-and-grill', suburb: 'Armadale' }
 const regularReport = {
-  id: 'report-1',
+  id: REPORT_ID,
   pub_slug: haynes.slug,
   reported_price: 9,
   beer_type: 'House Lager',
   report_type: 'price_report',
   submission_source: 'manual',
   notes: null,
-  created_at: '2026-12-13T03:20:00.000Z',
+  observed_at: null,
+  created_at: ARRIVED,
+  status: 'pending',
+}
+const officialReport = {
+  ...regularReport,
+  submission_source: 'official_menu',
+  source_url: 'https://example.test/menu',
+  evidence_text: 'House Lager pint 9',
+  observed_at: OBSERVED,
+}
+const happyHourReport = { ...regularReport, report_type: 'happy_hour_report', reported_price: 7 }
+const staleFlag = { ...regularReport, report_type: 'outdated_flag', submission_source: 'stale_flag', reported_price: null }
+
+const { identity, fields } = toPubState(haynes)
+const shown = { action: 'approve', expected_identity: identity, expected_before: fields }
+
+const APPLIED = {
+  result: 'applied',
+  report_id: REPORT_ID,
+  pub_id: 7,
+  history_id: 41,
+  pub_slug: haynes.slug,
+  pub_suburb: 'Armadale',
+  checked_at: ARRIVED,
 }
 
-describe('admin price report cache invalidation', () => {
-  it('expires the pub detail entry as well as the shared list cache on approval', async () => {
-    const { response, tags, paths } = await reviewPrice(regularReport, [haynes], { action: 'approve' })
+/**
+ * Service-client double: passes the admin limiter, holds one report, and answers
+ * review_price_report() with whatever the test says the database decided. What
+ * that function really does is proved against PostgreSQL in supabase/tests.
+ * Direct writes are recorded so a test can show there are none.
+ */
+function reviewClient(report: Row | null, answer: Partial<RpcAnswer> = {}, options: {
+  readError?: { code?: string; message: string }
+  updateError?: { message: string }
+  /** Another admin's change, landing after the report was read. */
+  afterRead?: Row
+} = {}) {
+  const stored = report && { ...report }
+  const decisions: Row[] = []
+  const directWrites: Array<{ table: string; payload: Row }> = []
 
-    assert.equal(response.status, 200)
-    assert.deepEqual(tags, ['pubs', 'pub:haynes-bar-and-grill'])
-    assert.deepEqual(paths, ['/armadale/haynes-bar-and-grill', '/armadale'])
+  function query(table: string) {
+    let payload: Row | null = null
+    const filters: Row = {}
+    const matches = () => stored && Object.entries(filters).every(([column, value]) => stored[column] === value)
+    const builder = {
+      select: () => builder,
+      eq(column: string, value: unknown) {
+        filters[column] = value
+        return builder
+      },
+      insert: async (row: Row) => {
+        directWrites.push({ table, payload: row })
+        return { data: null, error: null }
+      },
+      update(values: Row) {
+        payload = values
+        return builder
+      },
+      async maybeSingle() {
+        if (options.readError) return { data: null, error: options.readError }
+        const row = matches() ? { ...stored } : null
+        if (stored && options.afterRead) Object.assign(stored, options.afterRead)
+        return { data: row, error: null }
+      },
+      then(resolve: (value: unknown) => unknown) {
+        directWrites.push({ table, payload: payload! })
+        if (options.updateError) return Promise.resolve({ data: null, error: options.updateError }).then(resolve)
+        const hit = matches()
+        if (hit) Object.assign(stored!, payload)
+        return Promise.resolve({ data: hit ? [{ id: stored!.id }] : [], error: null }).then(resolve)
+      },
+    }
+    return builder
+  }
+
+  return {
+    stored,
+    decisions,
+    directWrites,
+    async rpc(name: string, args: Row) {
+      if (name === 'reserve_admin_auth_attempt') return { data: { allowed: true }, error: null }
+      if (name !== 'review_price_report') return { data: null, error: null }
+      decisions.push(args)
+      return { data: null, error: null, ...answer }
+    },
+    from: (table: string) => query(table),
+  }
+}
+
+async function review(
+  client: ReturnType<typeof reviewClient>,
+  body: Row,
+  failingRefresh: (name: string) => boolean = () => false,
+) {
+  process.env.ADMIN_PASSWORD = 'correct-password'
+  const tags: string[] = []
+  const paths: string[] = []
+  const refresh = (list: string[]) => (name: string) => {
+    if (failingRefresh(name)) throw new Error(`cannot refresh ${name}`)
+    list.push(name)
+  }
+  const response = await handleAdminReview(new NextRequest('http://localhost/api/admin/review', {
+    method: 'POST',
+    headers: { authorization: 'Bearer correct-password', 'x-forwarded-for': '192.0.2.4' },
+    body: JSON.stringify({ type: 'price_report', id: REPORT_ID, ...body }),
+  }), {
+    getServiceClient: () => client as never,
+    revalidateTag: refresh(tags),
+    revalidatePath: refresh(paths),
+  })
+  return { status: response.status, body: await response.json(), tags, paths }
+}
+
+const without = (object: object, key: string) => Object.fromEntries(Object.entries(object).filter(([name]) => name !== key))
+
+describe('approving a price report', () => {
+  it('makes one database decision with what the admin saw and nothing else', async () => {
+    const client = reviewClient(regularReport, { data: APPLIED })
+    const { status, body } = await review(client, shown)
+
+    assert.equal(status, 200)
+    assert.deepEqual(body, {
+      success: true,
+      action: 'approved',
+      pubSlug: haynes.slug,
+      suburbSlug: 'armadale',
+      pubId: 7,
+      historyId: 41,
+      checkedAt: ARRIVED,
+    })
+    assert.deepEqual(client.directWrites, [])
+    assert.deepEqual(client.decisions, [{
+      p_report_id: REPORT_ID,
+      p_action: 'approve',
+      p_pub_id: 7,
+      p_expected_identity: { id: 7, slug: haynes.slug, name: haynes.name, suburb: 'Armadale' },
+      p_expected_before: {
+        price: 11.5,
+        price_verified: true,
+        price_source: 'crowdsourced',
+        price_confidence: 'medium',
+        last_verified: haynes.last_verified,
+        price_verified_at: haynes.price_verified_at,
+        beer_type: null,
+        last_updated: '2026-06-03',
+        updated_at: null,
+      },
+      p_values: {
+        path: 'regular',
+        price: 9,
+        price_source: 'crowdsourced',
+        price_confidence: 'medium',
+        checked_at: ARRIVED,
+        beer_type: 'House Lager',
+      },
+    }])
   })
 
-  it('expires the same entries for an approved happy-hour price', async () => {
-    const { response, tags, paths, pubUpdates } = await reviewPrice(
-      { ...regularReport, report_type: 'happy_hour_report', reported_price: 7 },
-      [haynes],
-      { action: 'approve' },
-    )
+  it('sends only the happy-hour price for a happy-hour report, whatever its date', async () => {
+    const client = reviewClient({ ...happyHourReport, created_at: null }, { data: { ...APPLIED, history_id: null, checked_at: null } })
+    const { status, body } = await review(client, shown)
 
-    assert.equal(response.status, 200)
-    assert.equal(pubUpdates[0].payload.happy_hour_price, 7)
-    assert.equal('price' in pubUpdates[0].payload, false)
-    assert.deepEqual(tags, ['pubs', 'pub:haynes-bar-and-grill'])
-    assert.deepEqual(paths, ['/armadale/haynes-bar-and-grill', '/armadale'])
+    assert.equal(status, 200)
+    assert.equal(body.historyId, null)
+    assert.deepEqual(client.decisions[0].p_expected_before, { happy_hour_price: 8, last_updated: '2026-06-03' })
+    assert.deepEqual(client.decisions[0].p_values, { path: 'happy_hour', happy_hour_price: 7 })
   })
 
-  it('follows the admin pub override, not the slug on the report', async () => {
-    const target = { slug: 'the-norfolk-hotel', suburb: 'Fremantle' }
-    const { response, tags, paths, pubUpdates } = await reviewPrice(
-      regularReport,
-      [haynes, target],
-      { action: 'approve', target_slug: target.slug },
-    )
+  it('targets the pub the admin was shown, not the slug on the report', async () => {
+    const target = { ...identity, id: 12, slug: 'the-norfolk-hotel', name: 'The Norfolk Hotel', suburb: 'Fremantle' }
+    const client = reviewClient(regularReport, { data: { ...APPLIED, pub_id: 12, pub_slug: target.slug, pub_suburb: 'Fremantle' } })
+    const { tags, paths } = await review(client, { ...shown, expected_identity: target })
 
-    assert.equal(response.status, 200)
-    assert.equal(pubUpdates[0].slug, target.slug)
-    assert.deepEqual(tags, ['pubs', 'pub:the-norfolk-hotel'])
+    assert.equal(client.decisions[0].p_pub_id, 12)
+    assert.deepEqual(client.decisions[0].p_expected_identity, target)
+    assert.deepEqual(tags, ['pubs', 'pub:the-norfolk-hotel', 'verified-price-pubs'])
     assert.deepEqual(paths, ['/fremantle/the-norfolk-hotel', '/fremantle'])
   })
 
-  it('still expires both tags when the pub row has no suburb to build a path from', async () => {
-    const { response, tags, paths } = await reviewPrice(
-      regularReport,
-      [{ slug: haynes.slug, suburb: null }],
+  it('refuses an approval that does not say what the admin saw', async () => {
+    const bodies: Row[] = [
       { action: 'approve' },
-    )
-
-    assert.equal(response.status, 200)
-    assert.deepEqual(tags, ['pubs', 'pub:haynes-bar-and-grill'])
-    assert.deepEqual(paths, [])
+      { action: 'approve', target_slug: haynes.slug },
+      { ...shown, expected_identity: undefined },
+      { ...shown, expected_before: null },
+      { ...shown, expected_identity: { ...identity, id: '7' } },
+      ...['id', 'slug', 'name', 'suburb'].map(key => ({ ...shown, expected_identity: without(identity, key) })),
+      // beer_type and updated_at are null on this pub: left out is still not the same as null.
+      ...Object.keys(fields).filter(key => key !== 'happy_hour_price')
+        .map(key => ({ ...shown, expected_before: without(fields, key) })),
+    ]
+    for (const body of bodies) {
+      const client = reviewClient(regularReport, { data: APPLIED })
+      const result = await review(client, body)
+      assert.equal(result.status, 400, JSON.stringify(body))
+      assert.match(result.body.error, /did not say which pub and price/)
+      assert.deepEqual([client.decisions, client.directWrites, result.tags], [[], [], []])
+    }
   })
 
-  it('expires nothing when no pub row was written', async () => {
-    const reviewedFlag = await reviewPrice(
-      { ...regularReport, report_type: 'outdated_flag', submission_source: 'stale_flag' },
-      [haynes],
-      { action: 'approve' },
+  it('returns what the database found when the pub has changed', async () => {
+    const found = { identity: { ...identity, name: 'Haynes' }, fields: { price: 10 } }
+    const { status, body, tags, paths } = await review(
+      reviewClient(regularReport, { data: { result: 'conflict', report_id: REPORT_ID, found } }), shown,
     )
-    assert.equal(reviewedFlag.response.status, 200)
-    assert.deepEqual(reviewedFlag.pubUpdates, [])
-    assert.deepEqual([reviewedFlag.tags, reviewedFlag.paths], [[], []])
 
-    const rejected = await reviewPrice(regularReport, [haynes], { action: 'reject' })
-    assert.equal(rejected.response.status, 200)
-    assert.deepEqual([rejected.tags, rejected.paths], [[], []])
+    assert.equal(status, 409)
+    assert.match(body.error, /has changed since the page loaded, so nothing was saved/)
+    assert.deepEqual(body.found, found)
+    assert.deepEqual([tags, paths], [[], []])
+  })
 
-    const missingPub = await reviewPrice(regularReport, [], { action: 'approve' })
-    assert.equal(missingPub.response.status, 404)
-    assert.deepEqual([missingPub.tags, missingPub.paths], [[], []])
+  it('answers a repeat with the same ids and no refresh', async () => {
+    const { status, body, tags, paths } = await review(
+      reviewClient({ ...regularReport, status: 'verified' }, {
+        data: { result: 'already_applied', status: 'verified', report_id: REPORT_ID, pub_id: 7, history_id: 41 },
+      }),
+      shown,
+    )
+
+    assert.equal(status, 200)
+    assert.deepEqual(body, { success: true, action: 'already_approved', pubId: 7, historyId: 41 })
+    assert.deepEqual([tags, paths], [[], []])
+  })
+
+  it('tells an unknown report, a handled report and an unknown pub apart', async () => {
+    const unknown = await review(reviewClient(null), shown)
+    assert.deepEqual([unknown.status, unknown.body.error], [404, 'Report not found'])
+
+    const notUuid = await review(reviewClient(null, {}, { readError: { code: '22P02', message: 'invalid input syntax for type uuid' } }), { ...shown, id: 'nope' })
+    assert.deepEqual([notUuid.status, notUuid.body.error], [404, 'Report not found'])
+
+    const vanished = await review(reviewClient(regularReport, { data: { result: 'not_found' } }), shown)
+    assert.equal(vanished.status, 404)
+
+    const handled = await review(reviewClient({ ...regularReport, status: 'rejected' }, { data: { result: 'not_pending', status: 'rejected' } }), shown)
+    assert.equal(handled.status, 409)
+    assert.match(handled.body.error, /no longer pending/)
+
+    const noPub = await review(reviewClient(regularReport, { data: { result: 'pub_not_found' } }), shown)
+    assert.equal(noPub.status, 404)
+    assert.match(noPub.body.error, /pub no longer exists/)
+    assert.deepEqual([noPub.tags, noPub.paths], [[], []])
+  })
+
+  it('never offers an aggregator lead to the database', async () => {
+    const client = reviewClient({ ...regularReport, submission_source: 'aggregator_lead' }, { data: APPLIED })
+    const { status, body } = await review(client, shown)
+
+    assert.equal(status, 409)
+    assert.match(body.error, /independent evidence/)
+    assert.deepEqual([client.decisions, client.directWrites], [[], []])
   })
 })
 
-describe('admin price report checked date', () => {
-  const REPORTED = '2026-12-13T03:20:00.000Z'
-  const approvedAfter = Date.parse('2026-12-20T00:00:00.000Z')
+describe('the checked date of an approved price', () => {
+  async function checkedAt(report: Row) {
+    const client = reviewClient(report, { data: APPLIED })
+    const { status, body } = await review(client, shown)
+    return { status, body, client, sent: (client.decisions[0]?.p_values as Row | undefined)?.checked_at }
+  }
 
-  it('stamps the recorded report date, not the day it was approved', async () => {
-    const { response, pubUpdates, historyInserts, reportUpdates } = await reviewPrice(
-      { ...regularReport, created_at: REPORTED },
-      [haynes],
-      { action: 'approve' },
-    )
-    const payload = pubUpdates[0].payload
-
-    assert.equal(response.status, 200)
-    assert.equal(payload.last_verified, REPORTED)
-    assert.equal(payload.price_verified_at, REPORTED)
-    assert.equal(historyInserts[0].verified_at, REPORTED)
-    // When the row changed and when the admin reviewed it are still approval time.
-    assert.ok(Date.parse(String(payload.last_updated)) > approvedAfter)
-    assert.equal(historyInserts[0].changed_at, payload.last_updated)
-    assert.equal(reportUpdates.at(-1)?.verified_at, payload.last_updated)
-    // The page-modified stamp is the approval instant, not the checked date.
-    assert.equal(payload.updated_at, payload.last_updated)
+  it('is the time an official menu was read', async () => {
+    const { sent, client } = await checkedAt(officialReport)
+    assert.equal(sent, OBSERVED)
+    assert.equal((client.decisions[0].p_values as Row).price_source, 'official_menu')
+    assert.equal((client.decisions[0].p_values as Row).price_confidence, 'high')
   })
 
-  it('ignores the date the reporter typed, whatever it says', async () => {
-    for (const observed_at of ['2026-12-11T09:00:00.000Z', '2026-03-12T00:00:00.000Z', '2001-12-01T10:30:00.000Z', '2999-01-01T00:00:00.000Z']) {
-      const { pubUpdates, historyInserts } = await reviewPrice(
-        { ...regularReport, created_at: REPORTED, observed_at },
-        [haynes],
-        { action: 'approve' },
-      )
-
-      assert.equal(pubUpdates[0].payload.last_verified, REPORTED, observed_at)
-      assert.equal(pubUpdates[0].payload.price_verified_at, REPORTED, observed_at)
-      assert.equal(historyInserts[0].verified_at, REPORTED, observed_at)
+  it('falls back to the arrival when an official menu has no earlier observation time', async () => {
+    for (const observed_at of [undefined, null, '', 'yesterday', '2026-12-11', '2026-02-30T00:00:00Z', '-infinity', '2026-12-13T03:20:00.123457+00:00', '2999-01-01T00:00:00Z']) {
+      assert.equal((await checkedAt({ ...officialReport, observed_at })).sent, ARRIVED, String(observed_at))
     }
   })
 
-  it('publishes the same Perth day the queue row showed, either side of midnight', async () => {
-    // Two minutes apart, and both "13d ago" in the queue, but different Perth days.
-    for (const [created_at, perthDay] of [
-      ['2026-12-13T15:59:00.000Z', '13 Dec 2026'],
-      ['2026-12-13T16:01:00.000Z', '14 Dec 2026'],
-    ]) {
-      const shown = reportCheckedAt(created_at, new Date())
-      const { pubUpdates, historyInserts } = await reviewPrice(
-        { ...regularReport, created_at },
-        [haynes],
-        { action: 'approve' },
-      )
-
-      assert.equal(formatCheckedDate(String(shown)), perthDay)
-      assert.equal(pubUpdates[0].payload.last_verified, shown)
-      assert.equal(pubUpdates[0].payload.price_verified_at, shown)
-      assert.equal(historyInserts[0].verified_at, shown)
-      assert.equal(formatCheckedDate(String(pubUpdates[0].payload.last_verified)), perthDay)
+  it('ignores the date anyone else typed', async () => {
+    for (const submission_source of ['manual', 'menu_scan', 'tier_c_report_hero', 'venue_submission', 'community_bounty', null]) {
+      assert.equal((await checkedAt({ ...officialReport, submission_source })).sent, ARRIVED, String(submission_source))
     }
   })
 
-  it('keeps the recorded instant to the microsecond in all three evidence fields', async () => {
-    const created_at = '2026-12-13T16:01:00.123456+00:00'
-    const { response, pubUpdates, historyInserts } = await reviewPrice(
-      { ...regularReport, created_at },
-      [haynes],
-      { action: 'approve' },
-    )
-
-    assert.equal(response.status, 200)
-    assert.equal(pubUpdates[0].payload.last_verified, created_at)
-    assert.equal(pubUpdates[0].payload.price_verified_at, created_at)
-    assert.equal(historyInserts[0].verified_at, created_at)
+  it('refuses a report whose own date is missing, unreadable or in the future', async () => {
+    for (const report of [regularReport, officialReport]) {
+      for (const created_at of [undefined, null, '', 'not-a-date', 'infinity', 20261213, '2026-12-13', '2026-02-30T00:00:00Z', '2999-01-01T00:00:00.000Z']) {
+        const { status, body, client } = await checkedAt({ ...report, created_at })
+        assert.equal(status, 409, String(created_at))
+        assert.match(body.error, /no usable date/)
+        assert.deepEqual([client.decisions, client.directWrites], [[], []], String(created_at))
+      }
+    }
   })
 
   it('treats a report dated one microsecond after the approval as the future', async t => {
     t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-27T15:00:00.000Z') })
-
-    const atApproval = await reviewPrice(
-      { ...regularReport, created_at: '2026-12-27T15:00:00.000000+00:00' },
-      [haynes],
-      { action: 'approve' },
-    )
-    assert.equal(atApproval.response.status, 200)
-    assert.equal(atApproval.pubUpdates.length, 1)
-
-    const justAfter = await reviewPrice(
-      { ...regularReport, created_at: '2026-12-27T15:00:00.000001+00:00' },
-      [haynes],
-      { action: 'approve' },
-    )
-    assert.equal(justAfter.response.status, 409)
-    assert.deepEqual(
-      [justAfter.pubUpdates.length, justAfter.historyInserts.length, justAfter.reportUpdates.length, justAfter.tags, justAfter.paths],
-      [0, 0, 0, [], []],
-    )
+    assert.equal((await checkedAt({ ...regularReport, created_at: '2026-12-27T15:00:00.000000+00:00' })).status, 200)
+    assert.equal((await checkedAt({ ...regularReport, created_at: '2026-12-27T15:00:00.000001+00:00' })).status, 409)
   })
 
-  it('refuses a regular price whose report date is missing, unreadable or in the future, and writes nothing', async () => {
-    for (const created_at of [undefined, null, '', 'not-a-date', 'infinity', 20261213, '2026-12-13', '2026-02-30T00:00:00Z', '2999-01-01T00:00:00.000Z']) {
-      const { response, pubUpdates, historyInserts, reportUpdates, tags, paths } = await reviewPrice(
-        { ...regularReport, created_at },
-        [haynes],
-        { action: 'approve' },
-      )
+  it('is the date the admin queue showed for the same report', async () => {
+    for (const report of [
+      regularReport,
+      officialReport,
+      { ...officialReport, observed_at: '2026-12-14T00:00:00+00:00' },
+      { ...officialReport, submission_source: null, notes: 'Submitted via menu scan' },
+      happyHourReport,
+    ]) {
+      const result = (data: unknown) => ({ data, count: 1, error: null })
+      const statsClient = {
+        rpc: async () => ({ data: { allowed: true }, error: null }),
+        from(table: string) {
+          const answer = result(table === 'pubs' ? [haynes] : table === 'price_reports' ? [report] : [])
+          const builder: any = new Proxy({}, {
+            get: (_, key) => key === 'then'
+              ? (resolve: (value: unknown) => unknown) => Promise.resolve(answer).then(resolve)
+              : () => builder,
+          })
+          return builder
+        },
+      }
+      const stats = await handleAdminStats(new NextRequest('http://localhost/api/admin/stats', {
+        headers: { authorization: 'Bearer correct-password', 'x-forwarded-for': '192.0.2.5' },
+      }), { getServiceClient: () => statsClient as never })
+      const queue = await stats.json()
+      const target = queue.pubsList[0]
 
-      assert.equal(response.status, 409, String(created_at))
-      assert.match((await response.json()).error, /no usable date/)
-      assert.equal(pubUpdates.length, 0, String(created_at))
-      assert.equal(historyInserts.length, 0, String(created_at))
-      assert.equal(reportUpdates.length, 0, String(created_at))
-      assert.deepEqual([tags, paths], [[], []], String(created_at))
+      // Send back exactly what the queue showed, as the admin page does.
+      const client = reviewClient(report, { data: APPLIED })
+      const { status } = await review(client, {
+        action: 'approve', expected_identity: target.identity, expected_before: target.fields,
+      })
+
+      assert.equal(status, 200)
+      assert.deepEqual(queue.priceReports.recent[0].values, client.decisions[0].p_values)
+      assert.equal(client.decisions[0].p_pub_id, haynes.id)
     }
-  })
-
-  it('still lets a report with no usable date be rejected', async () => {
-    const { response, reportUpdates } = await reviewPrice(
-      { ...regularReport, created_at: null },
-      [haynes],
-      { action: 'reject' },
-    )
-
-    assert.equal(response.status, 200)
-    assert.equal(reportUpdates.at(-1)?.status, 'rejected')
-  })
-
-  it('shows a community report as a dated local report at medium confidence', async () => {
-    const { pubUpdates, historyInserts } = await reviewPrice(
-      { ...regularReport, submission_source: 'tier_c_report_hero', created_at: REPORTED },
-      [haynes],
-      { action: 'approve' },
-    )
-    const payload = pubUpdates[0].payload
-
-    assert.equal(payload.price, 9)
-    assert.equal(payload.beer_type, 'House Lager')
-    assert.equal(payload.price_source, 'crowdsourced')
-    assert.equal(payload.price_confidence, 'medium')
-    // Still switched on for display: false would show the pub as TBC.
-    assert.equal(payload.price_verified, true)
-    assert.equal(historyInserts[0].source, 'crowdsourced')
-    assert.equal(historyInserts[0].confidence, 'medium')
-  })
-
-  it('leaves the checked date alone for a happy-hour price, whatever the report date', async () => {
-    const { pubUpdates, historyInserts } = await reviewPrice(
-      { ...regularReport, report_type: 'happy_hour_report', created_at: null },
-      [haynes],
-      { action: 'approve' },
-    )
-
-    assert.equal('last_verified' in pubUpdates[0].payload, false)
-    assert.equal('price_verified_at' in pubUpdates[0].payload, false)
-    assert.equal(historyInserts.length, 0)
   })
 })
 
-describe('admin price report write failures', () => {
-  const staleFlag = { ...regularReport, report_type: 'outdated_flag', submission_source: 'stale_flag' }
-
-  it('reports a stale flag that could not be marked reviewed', async () => {
-    // e.g. a status check constraint that does not allow 'reviewed'
-    const { response, reportUpdates, pubUpdates, tags } = await reviewPrice(
-      staleFlag, [haynes], { action: 'approve' }, ['price_reports.update'],
-    )
-    const body = await response.json()
-
-    assert.equal(response.status, 500)
-    assert.match(body.error, /Failed to mark flag reviewed: simulated/)
-    assert.equal(body.success, undefined)
-    assert.equal(reportUpdates[0].status, 'reviewed')
-    assert.deepEqual([pubUpdates, tags], [[], []])
-  })
-
-  it('reports a rejection that was not saved', async () => {
-    const { response } = await reviewPrice(
-      regularReport, [haynes], { action: 'reject' }, ['price_reports.update'],
-    )
-
-    assert.equal(response.status, 500)
-    assert.match((await response.json()).error, /Failed to reject report/)
-  })
-
-  it('says the price changed, and still expires the caches, when the report cannot be marked verified', async () => {
-    const { response, tags, paths, pubUpdates } = await reviewPrice(
-      regularReport, [haynes], { action: 'approve' }, ['price_reports.update'],
-    )
-    const body = await response.json()
-
-    assert.equal(response.status, 500)
-    assert.equal(pubUpdates[0].payload.price, 9)
-    assert.match(body.error, /pub price was updated.*report could not be marked verified: simulated.*Do not approve or reject this report again/)
-    assert.equal(body.pubUpdated, true)
-    assert.deepEqual(tags, ['pubs', 'pub:haynes-bar-and-grill'])
-    assert.deepEqual(paths, ['/armadale/haynes-bar-and-grill', '/armadale'])
-  })
-
-  it('reports a missing price history row after the price was written', async () => {
-    const { response, tags, reportUpdates } = await reviewPrice(
-      regularReport, [haynes], { action: 'approve' }, ['price_history.insert'],
-    )
-    const body = await response.json()
-
-    assert.equal(response.status, 500)
-    assert.match(body.error, /price history was not recorded/)
-    assert.equal(reportUpdates[0].status, 'verified')
-    assert.deepEqual(tags, ['pubs', 'pub:haynes-bar-and-grill'])
-  })
-})
-
-describe('admin price report updates that match no pending report', () => {
-  const staleFlag = { ...regularReport, report_type: 'outdated_flag', submission_source: 'stale_flag' }
-
-  it('refuses to approve a report that is already resolved, without writing the pub', async () => {
-    for (const status of ['verified', 'rejected', 'reviewed']) {
-      const { response, pubUpdates, reportUpdates, tags, paths } = await reviewPrice(
-        { ...regularReport, status }, [haynes], { action: 'approve' },
-      )
-
-      assert.equal(response.status, 409)
-      assert.match((await response.json()).error, /no longer pending/)
-      assert.deepEqual([pubUpdates, reportUpdates, tags, paths], [[], [], [], []])
-    }
-  })
-
-  it('does not write the pub again on a repeat click after a partial failure', async () => {
-    const client = reviewClient(regularReport, [haynes], ['price_history.insert'])
-    const first = await reviewPrice(regularReport, [haynes], { action: 'approve' }, [], client)
-    assert.equal(first.response.status, 500)
-    assert.equal((await first.response.json()).pubUpdated, true)
-    assert.equal(client.pubUpdates.length, 1)
-
-    const second = await reviewPrice(regularReport, [haynes], { action: 'approve' }, [], client)
-    assert.equal(second.response.status, 409)
-    assert.equal(client.pubUpdates.length, 1)
-    assert.deepEqual([second.tags, second.paths], [[], []])
-
-    const reject = await reviewPrice(regularReport, [haynes], { action: 'reject' }, [], client)
-    assert.equal(reject.response.status, 409)
-  })
-
-  it('does not report a rejection that changed no report', async () => {
-    const alreadyVerified = await reviewPrice(
-      { ...regularReport, status: 'verified' }, [haynes], { action: 'reject' },
-    )
-    assert.equal(alreadyVerified.response.status, 409)
-    assert.equal((await alreadyVerified.response.json()).success, undefined)
-
-    const vanished = await reviewPrice(
-      regularReport, [haynes], { action: 'reject' }, ['price_reports.update.no-rows'],
-    )
-    assert.equal(vanished.response.status, 409)
-  })
-
-  it('does not report a stale flag as reviewed when no report was updated', async () => {
-    const { response, pubUpdates, tags } = await reviewPrice(
-      staleFlag, [haynes], { action: 'approve' }, ['price_reports.update.no-rows'],
-    )
-
-    assert.equal(response.status, 409)
-    assert.equal((await response.json()).success, undefined)
-    assert.deepEqual([pubUpdates, tags], [[], []])
-  })
-
-  it('treats a verification that changed no report as a partial failure', async () => {
-    for (const report of [regularReport, { ...regularReport, report_type: 'happy_hour_report' }]) {
-      const { response, pubUpdates, tags, paths } = await reviewPrice(
-        report, [haynes], { action: 'approve' }, ['price_reports.update.no-rows'],
-      )
-      const body = await response.json()
-
-      assert.equal(response.status, 500)
-      assert.equal(pubUpdates.length, 1)
-      assert.equal(body.pubUpdated, true)
-      assert.match(body.error, /pub price was updated.*report could not be marked verified/)
-      assert.deepEqual(tags, ['pubs', 'pub:haynes-bar-and-grill'])
+describe('refreshing the site after an approval', () => {
+  it('expires every cached copy of the price', async () => {
+    for (const report of [regularReport, happyHourReport]) {
+      const { tags, paths } = await review(reviewClient(report, { data: APPLIED }), shown)
+      assert.deepEqual(tags, ['pubs', 'pub:haynes-bar-and-grill', 'verified-price-pubs'])
       assert.deepEqual(paths, ['/armadale/haynes-bar-and-grill', '/armadale'])
     }
+  })
+
+  it('still expires the tags when the pub has no suburb to build a path from', async () => {
+    const { tags, paths } = await review(reviewClient(regularReport, { data: { ...APPLIED, pub_suburb: null } }), shown)
+    assert.deepEqual(tags, ['pubs', 'pub:haynes-bar-and-grill', 'verified-price-pubs'])
+    assert.deepEqual(paths, [])
+  })
+
+  it('says the price was saved when a refresh fails, and tries the rest', async t => {
+    t.mock.method(console, 'error', () => {})
+    const { status, body, tags, paths } = await review(
+      reviewClient(regularReport, { data: APPLIED }), shown, name => name === 'pubs' || name === '/armadale',
+    )
+
+    assert.equal(status, 200)
+    assert.equal(body.success, true)
+    assert.equal(body.historyId, 41)
+    assert.equal(body.refreshFailed, true)
+    assert.match(body.warning, /was saved, but refreshing the site failed/)
+    assert.deepEqual(tags, ['pub:haynes-bar-and-grill', 'verified-price-pubs'])
+    assert.deepEqual(paths, ['/armadale/haynes-bar-and-grill'])
+  })
+})
+
+describe('a decision the database did not make', () => {
+  it('says nothing was saved when the database refused or rolled back', async () => {
+    for (const [code, status] of [['22023', 400], ['P0001', 500], ['23514', 500], ['PGRST202', 500]] as const) {
+      for (const body of [shown, { action: 'reject' }]) {
+        const result = await review(reviewClient(regularReport, { error: { code, message: 'simulated' } }), body)
+        assert.equal(result.status, status, code)
+        assert.equal(result.body.error, 'Nothing was saved: simulated')
+        assert.equal(result.body.success, undefined)
+        assert.deepEqual([result.tags, result.paths], [[], []])
+      }
+    }
+  })
+
+  it('does not claim either way when the answer was lost', async () => {
+    const result = await review(reviewClient(regularReport, { error: { code: '', message: 'TypeError: fetch failed' } }), shown)
+    assert.equal(result.status, 500)
+    assert.match(result.body.error, /did not confirm/)
+    assert.doesNotMatch(result.body.error, /Nothing was saved/)
+  })
+
+  it('does not report success for an answer it does not know', async () => {
+    for (const data of [null, {}, { result: 'something_new' }]) {
+      const result = await review(reviewClient(regularReport, { data }), shown)
+      assert.equal(result.status, 500)
+      assert.equal(result.body.success, undefined)
+      assert.deepEqual(result.tags, [])
+    }
+  })
+})
+
+describe('rejecting a price report', () => {
+  it('uses the same database decision and refreshes nothing', async () => {
+    const client = reviewClient({ ...regularReport, created_at: null }, { data: { result: 'rejected', report_id: REPORT_ID } })
+    const { status, body, tags, paths } = await review(client, { action: 'reject' })
+
+    assert.equal(status, 200)
+    assert.deepEqual(body, { success: true, action: 'rejected' })
+    assert.deepEqual(client.decisions, [{ p_report_id: REPORT_ID, p_action: 'reject' }])
+    assert.deepEqual([client.directWrites, tags, paths], [[], [], []])
+  })
+
+  it('tells an unknown report from one already handled', async () => {
+    const unknown = await review(reviewClient(null, { data: { result: 'not_found' } }), { action: 'reject' })
+    assert.deepEqual([unknown.status, unknown.body.error], [404, 'Report not found'])
+
+    const notUuid = await review(reviewClient(null, { error: { code: '22P02', message: 'invalid input syntax for type uuid' } }), { action: 'reject', id: 'nope' })
+    assert.deepEqual([notUuid.status, notUuid.body.error], [404, 'Report not found'])
+
+    const handled = await review(reviewClient(regularReport, { data: { result: 'not_pending', status: 'verified' } }), { action: 'reject' })
+    assert.equal(handled.status, 409)
+    assert.match(handled.body.error, /no longer pending/)
+  })
+})
+
+describe('approving a stale flag', () => {
+  it('marks the flag reviewed without asking for a pub or setting a price', async () => {
+    const client = reviewClient(staleFlag)
+    const { status, body, tags, paths } = await review(client, { action: 'approve' })
+
+    assert.equal(status, 200)
+    assert.deepEqual(body, { success: true, action: 'reviewed', pubSlug: haynes.slug })
+    assert.equal(client.stored?.status, 'reviewed')
+    assert.deepEqual(client.directWrites.map(write => write.table), ['price_reports'])
+    assert.deepEqual([client.decisions, tags, paths], [[], [], []])
+  })
+
+  it('leaves a flag alone when someone else handled it after it was read', async () => {
+    // The update itself must ask for a pending report: the read cannot see this.
+    const client = reviewClient(staleFlag, {}, { afterRead: { status: 'rejected' } })
+    const { status, body } = await review(client, { action: 'approve' })
+
+    assert.equal(status, 409)
+    assert.match(body.error, /no longer pending/)
+    assert.equal(client.stored?.status, 'rejected')
+  })
+
+  it('refuses a flag that was already handled', async () => {
+    const client = reviewClient({ ...staleFlag, status: 'reviewed' })
+    assert.equal((await review(client, { action: 'approve' })).status, 409)
+    assert.deepEqual(client.directWrites, [])
+  })
+
+  it('reports a flag that could not be marked reviewed', async () => {
+    // e.g. a status check constraint that does not allow 'reviewed'
+    const { status, body } = await review(
+      reviewClient(staleFlag, {}, { updateError: { message: 'simulated' } }), { action: 'approve' },
+    )
+    assert.equal(status, 500)
+    assert.match(body.error, /Failed to mark flag reviewed: simulated/)
+    assert.equal(body.success, undefined)
   })
 })
