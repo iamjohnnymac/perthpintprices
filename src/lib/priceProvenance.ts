@@ -160,3 +160,25 @@ function hasSourceUrl(value: unknown): boolean {
     typeof value.source_url === 'string' &&
     value.source_url.trim().length > 0
 }
+
+// The public checked date of an approved price report is the report's recorded
+// date. The admin sees that date on the queue row and accepts it by approving,
+// the same way the price is accepted: nothing here proves when a report really
+// arrived. A missing, unreadable or future date gives null, and such a report
+// cannot be approved.
+export function reportCheckedAt(createdAt: unknown, now: Date): string | null {
+  if (typeof createdAt !== 'string' && !(createdAt instanceof Date)) return null
+  const time = new Date(createdAt).getTime()
+  if (!Number.isFinite(time) || time > now.getTime()) return null
+  return new Date(time).toISOString()
+}
+
+/** A checked date as the pub page prints it: Perth calendar day, with the year. */
+export function formatCheckedDate(checkedAt: string): string {
+  return new Date(checkedAt).toLocaleDateString('en-AU', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'Australia/Perth',
+  })
+}

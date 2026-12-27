@@ -187,7 +187,7 @@ export function buildPubJsonLd(pub: Pub, avgPrice: number, now: Date = new Date(
   const webpageId = `${canonical}#webpage`
   const pubId = `${canonical}#pub`
   const breadcrumbId = `${canonical}#breadcrumb`
-  // An approved report changes the page on approval day (updatedAt), not on the day the price was seen.
+  // An approved report changes the page on approval day (updatedAt), which can be after its checked date.
   const dateModified = toIsoDate(latestTimestamp([pub.lastVerified, pub.updatedAt], now))
   const priceRange = buildPriceRange(pub.regularPrice ?? pub.price, avgPrice)
   const happyHourSpec = buildHappyHourOpeningHours(pub)

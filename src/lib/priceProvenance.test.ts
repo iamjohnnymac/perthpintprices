@@ -3,10 +3,12 @@ import { describe, it } from 'node:test'
 
 import {
   describePriceSource,
+  formatCheckedDate,
   normalizeReportSubmissionSource,
   normalizePriceConfidence,
   priceReportConfidence,
   priceReportSource,
+  reportCheckedAt,
   reportSubmissionSource,
   reportSubmissionSourceLabel,
 } from './priceProvenance'
@@ -73,5 +75,24 @@ describe('price provenance helpers', () => {
     assert.equal(describePriceSource('venue_submission'), 'from the venue')
     assert.equal(describePriceSource('aggregator_lead'), 'spotted online')
     assert.equal(describePriceSource(null), null)
+  })
+
+  it('gives an approved report the date its queue row shows, in Perth time with the year', () => {
+    const now = new Date('2026-12-27T04:00:00.000Z')
+
+    // Two minutes apart either side of Perth midnight: different published days.
+    assert.equal(formatCheckedDate(reportCheckedAt('2026-12-13T15:59:00.000Z', now)!), '13 Dec 2026')
+    assert.equal(formatCheckedDate(reportCheckedAt('2026-12-13T16:01:00.000Z', now)!), '14 Dec 2026')
+    assert.equal(reportCheckedAt('2026-12-13T11:20:00+08:00', now), '2026-12-13T03:20:00.000Z')
+    assert.equal(formatCheckedDate(reportCheckedAt('2001-01-01T00:00:00.000Z', now)!), '1 Jan 2001')
+    assert.equal(reportCheckedAt(now.toISOString(), now), now.toISOString())
+  })
+
+  it('gives no checked date when the report date is missing, unreadable or in the future', () => {
+    const now = new Date('2026-12-27T04:00:00.000Z')
+
+    for (const value of [undefined, null, '', 'not-a-date', 'infinity', 20261213, {}, '2026-12-27T04:00:00.001Z', '2999-01-01T00:00:00.000Z']) {
+      assert.equal(reportCheckedAt(value, now), null, String(value))
+    }
   })
 })

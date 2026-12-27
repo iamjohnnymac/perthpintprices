@@ -66,7 +66,7 @@ test('emits schema-valid priceRange bands, not pint-price sentences', () => {
   assert.doesNotMatch(JSON.stringify(fair), /per pint/)
 })
 
-test('dateModified follows a later approval, not only the day the price was seen', () => {
+test('dateModified follows a later approval, not only the checked date', () => {
   const now = new Date('2026-12-27T15:30:00.000Z')
   const modified = (overrides: Partial<Pub>) =>
     (buildPubJsonLd(makePub(overrides), 10, now)['@graph'] as Record<string, unknown>[])[0].dateModified

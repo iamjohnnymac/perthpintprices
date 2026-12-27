@@ -1,23 +1,11 @@
-import { priceReportConfidence, priceReportSource, reportSubmissionSource } from '@/lib/priceProvenance'
+import { priceReportConfidence, priceReportSource, reportCheckedAt, reportSubmissionSource } from '@/lib/priceProvenance'
 import { toSuburbSlug } from '@/lib/urls'
 
 // Supabase reports an update that matched no row as a success, so every report
 // update here asks for the row back and checks that it got one.
 const NOT_PENDING = 'This report is no longer pending. Reload to see its current status.'
 
-function validTime(value: unknown): number | null {
-  if (typeof value !== 'string' && !(value instanceof Date)) return null
-  const time = new Date(value).getTime()
-  return Number.isFinite(time) ? time : null
-}
-
-// The checked date a visitor sees is the day the report arrived, not the day an
-// admin approved it. created_at is set by the database. The reporter's own
-// observed_at is not used: it is unchecked input and can name any date.
-export function reportEvidenceDate(report: { created_at?: unknown }, nowDate: Date): string {
-  const now = nowDate.getTime()
-  return new Date(Math.min(validTime(report.created_at) ?? now, now)).toISOString()
-}
+const NO_REPORT_DATE = 'This report has no usable date, so its price cannot be given a checked date. Reject it, or ask for a fresh report.'
 
 interface ReviewPriceReportArgs {
   id: string | number
@@ -107,7 +95,13 @@ export async function reviewPriceReport(
   const priceSource = priceReportSource(report)
   const priceConfidence = priceReportConfidence(report)
   const isHappyHour = report.report_type === 'happy_hour_report'
-  const checkedAt = reportEvidenceDate(report, nowDate)
+  // A regular price takes the report's recorded date as its checked date. The
+  // admin saw that date on the queue row. Without a usable one, refuse before
+  // anything is written rather than pass approval day off as the checked date.
+  const checkedAt = isHappyHour ? null : reportCheckedAt(report.created_at, nowDate)
+  if (!isHappyHour && !checkedAt) {
+    return { status: 409, body: { error: NO_REPORT_DATE } }
+  }
   const updatePayload: Record<string, unknown> = {
     last_updated: now,
   }
@@ -120,7 +114,7 @@ export async function reviewPriceReport(
     // as TBC). How far the price can be trusted is price_source and
     // price_confidence, written below.
     updatePayload.price_verified = true
-    // The page changes now, whatever day the price was seen: sitemap and
+    // The page changes now, whatever its checked date says: sitemap and
     // structured-data dates read updated_at.
     updatePayload.updated_at = now
     updatePayload.last_verified = checkedAt

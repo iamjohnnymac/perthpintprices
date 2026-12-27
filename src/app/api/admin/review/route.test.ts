@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { NextRequest } from 'next/server'
+import { formatCheckedDate, reportCheckedAt } from '@/lib/priceProvenance'
 import { handleAdminReview } from './route'
 
 describe('admin review authentication', () => {
@@ -146,6 +147,7 @@ const regularReport = {
   report_type: 'price_report',
   submission_source: 'manual',
   notes: null,
+  created_at: '2026-12-13T03:20:00.000Z',
 }
 
 describe('admin price report cache invalidation', () => {
@@ -237,7 +239,7 @@ describe('admin price report checked date', () => {
     assert.ok(Date.parse(String(payload.last_updated)) > approvedAfter)
     assert.equal(historyInserts[0].changed_at, payload.last_updated)
     assert.equal(reportUpdates.at(-1)?.verified_at, payload.last_updated)
-    // The page-modified stamp is the approval instant, not the day the price was seen.
+    // The page-modified stamp is the approval instant, not the checked date.
     assert.equal(payload.updated_at, payload.last_updated)
   })
 
@@ -255,26 +257,53 @@ describe('admin price report checked date', () => {
     }
   })
 
-  it('never stamps a checked date later than the approval', async () => {
-    const { pubUpdates } = await reviewPrice(
-      { ...regularReport, created_at: '2999-01-01T00:00:00.000Z' },
-      [haynes],
-      { action: 'approve' },
-    )
-    assert.equal(pubUpdates[0].payload.last_verified, pubUpdates[0].payload.last_updated)
+  it('publishes the same Perth day the queue row showed, either side of midnight', async () => {
+    // Two minutes apart, and both "13d ago" in the queue, but different Perth days.
+    for (const [created_at, perthDay] of [
+      ['2026-12-13T15:59:00.000Z', '13 Dec 2026'],
+      ['2026-12-13T16:01:00.000Z', '14 Dec 2026'],
+    ]) {
+      const shown = reportCheckedAt(created_at, new Date())
+      const { pubUpdates, historyInserts } = await reviewPrice(
+        { ...regularReport, created_at },
+        [haynes],
+        { action: 'approve' },
+      )
+
+      assert.equal(formatCheckedDate(String(shown)), perthDay)
+      assert.equal(pubUpdates[0].payload.last_verified, shown)
+      assert.equal(pubUpdates[0].payload.price_verified_at, shown)
+      assert.equal(historyInserts[0].verified_at, shown)
+      assert.equal(formatCheckedDate(String(pubUpdates[0].payload.last_verified)), perthDay)
+    }
   })
 
-  it('falls back to the approval time when the report carries no usable date', async () => {
-    const { pubUpdates, historyInserts } = await reviewPrice(
-      { ...regularReport, created_at: 'not-a-date', observed_at: '' },
-      [haynes],
-      { action: 'approve' },
-    )
-    const payload = pubUpdates[0].payload
+  it('refuses a regular price whose report date is missing, unreadable or in the future, and writes nothing', async () => {
+    for (const created_at of [undefined, null, '', 'not-a-date', 'infinity', 20261213, '2999-01-01T00:00:00.000Z']) {
+      const { response, pubUpdates, historyInserts, reportUpdates, tags, paths } = await reviewPrice(
+        { ...regularReport, created_at },
+        [haynes],
+        { action: 'approve' },
+      )
 
-    assert.equal(payload.last_verified, payload.last_updated)
-    assert.equal(payload.price_verified_at, payload.last_updated)
-    assert.equal(historyInserts[0].verified_at, payload.last_updated)
+      assert.equal(response.status, 409, String(created_at))
+      assert.match((await response.json()).error, /no usable date/)
+      assert.equal(pubUpdates.length, 0, String(created_at))
+      assert.equal(historyInserts.length, 0, String(created_at))
+      assert.equal(reportUpdates.length, 0, String(created_at))
+      assert.deepEqual([tags, paths], [[], []], String(created_at))
+    }
+  })
+
+  it('still lets a report with no usable date be rejected', async () => {
+    const { response, reportUpdates } = await reviewPrice(
+      { ...regularReport, created_at: null },
+      [haynes],
+      { action: 'reject' },
+    )
+
+    assert.equal(response.status, 200)
+    assert.equal(reportUpdates.at(-1)?.status, 'rejected')
   })
 
   it('shows a community report as a dated local report at medium confidence', async () => {
@@ -295,9 +324,9 @@ describe('admin price report checked date', () => {
     assert.equal(historyInserts[0].confidence, 'medium')
   })
 
-  it('leaves the checked date alone for a happy-hour price', async () => {
+  it('leaves the checked date alone for a happy-hour price, whatever the report date', async () => {
     const { pubUpdates, historyInserts } = await reviewPrice(
-      { ...regularReport, report_type: 'happy_hour_report', created_at: REPORTED },
+      { ...regularReport, report_type: 'happy_hour_report', created_at: null },
       [haynes],
       { action: 'approve' },
     )

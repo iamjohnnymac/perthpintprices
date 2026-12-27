@@ -398,7 +398,7 @@ export function toIndexablePubSlugPairs(rows: PubSitemapRow[], now?: Date): Inde
       return {
         slug: row.slug,
         suburb: row.suburb,
-        // last_verified is the day a price was seen. Approving a report later
+        // last_verified is the recorded checked date. Approving a report later
         // changes the page then and stamps updated_at, so the newer one wins.
         lastModified: latestTimestamp([row.last_verified, row.updated_at], now) || latestTimestamp([row.last_updated], now),
         dataScore: indexability.dataScore,
