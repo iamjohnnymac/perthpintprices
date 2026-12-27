@@ -10,7 +10,7 @@ import {
 import AndrewTestCall from './AndrewTestCall'
 
 import type { GooglePlaceMatch } from '@/lib/googlePlaces'
-import { reportSubmissionSourceLabel } from '@/lib/priceProvenance'
+import { formatCheckedDate, reportCheckedAt, reportSubmissionSourceLabel } from '@/lib/priceProvenance'
 
 /* ================================================================
    TYPES
@@ -611,6 +611,11 @@ function ReportsTab({ data, password, onRefresh }: { data: DashboardData; passwo
             data.priceReports.recent.map((r, i) => {
               const isPending = r.status === 'pending'
               const approveKey = `price_report-${r.id}-approve`
+              // Stale flags and happy-hour prices carry no checked date; aggregator leads cannot be approved at all.
+              const isRegularPrice = r.reportType !== 'outdated_flag' && r.reportType !== 'happy_hour_report'
+                && r.submissionSource !== 'stale_flag' && r.submissionSource !== 'aggregator_lead'
+              // The date an approved regular price will carry, shown so Approve accepts it knowingly.
+              const checkedAt = reportCheckedAt(r.createdAt, new Date())
               const rejectKey = `price_report-${r.id}-reject`
               return (
                 <div key={r.id} className={`px-4 py-4 ${i > 0 ? 'border-t-2 border-ink/10' : ''}`}>
@@ -687,6 +692,13 @@ function ReportsTab({ data, password, onRefresh }: { data: DashboardData; passwo
                           </span>
                         )}
                       </div>
+                      {isPending && isRegularPrice && (
+                        <p className={`mt-1.5 font-mono text-[0.65rem] font-bold ${checkedAt ? 'text-ink' : 'text-red'}`}>
+                          {checkedAt
+                            ? `Will show as checked ${formatCheckedDate(checkedAt)}`
+                            : 'No usable report date, so this price cannot be approved. Reject it or ask for a fresh report.'}
+                        </p>
+                      )}
                       {(r.evidenceText || r.sourceUrl) && (
                         <div className="mt-2 border-l-3 border-amber pl-3 space-y-1">
                           {r.evidenceText && (
@@ -713,7 +725,7 @@ function ReportsTab({ data, password, onRefresh }: { data: DashboardData; passwo
                       <div className="grid grid-cols-2 gap-2 w-full sm:flex sm:items-center sm:w-auto shrink-0">
                         <button
                           onClick={() => handleReview('price_report', r.id, 'approve')}
-                          disabled={actionLoading !== null}
+                          disabled={actionLoading !== null || (isRegularPrice && !checkedAt)}
                           className="flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 bg-green text-white font-mono text-[0.65rem] font-bold uppercase tracking-[0.05em] border-3 border-ink rounded-card shadow-hard-sm hover:translate-x-[1px] hover:translate-y-[1px] hover:shadow-hard-hover disabled:opacity-50 transition-all"
                         >
                           {actionLoading === approveKey ? <LoaderCircle size={12} className="animate-spin" /> : <Check size={12} />}

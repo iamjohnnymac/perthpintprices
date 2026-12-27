@@ -1,9 +1,11 @@
-import { priceReportConfidence, priceReportSource, reportSubmissionSource } from '@/lib/priceProvenance'
+import { priceReportConfidence, priceReportSource, reportCheckedAt, reportSubmissionSource } from '@/lib/priceProvenance'
 import { toSuburbSlug } from '@/lib/urls'
 
 // Supabase reports an update that matched no row as a success, so every report
 // update here asks for the row back and checks that it got one.
 const NOT_PENDING = 'This report is no longer pending. Reload to see its current status.'
+
+const NO_REPORT_DATE = 'This report has no usable date, so its price cannot be given a checked date. Reject it, or ask for a fresh report.'
 
 interface ReviewPriceReportArgs {
   id: string | number
@@ -93,6 +95,13 @@ export async function reviewPriceReport(
   const priceSource = priceReportSource(report)
   const priceConfidence = priceReportConfidence(report)
   const isHappyHour = report.report_type === 'happy_hour_report'
+  // A regular price takes the report's recorded date as its checked date. The
+  // admin saw that date on the queue row. Without a usable one, refuse before
+  // anything is written rather than pass approval day off as the checked date.
+  const checkedAt = isHappyHour ? null : reportCheckedAt(report.created_at, nowDate)
+  if (!isHappyHour && !checkedAt) {
+    return { status: 409, body: { error: NO_REPORT_DATE } }
+  }
   const updatePayload: Record<string, unknown> = {
     last_updated: now,
   }
@@ -101,9 +110,15 @@ export async function reviewPriceReport(
     updatePayload.happy_hour_price = report.reported_price
   } else {
     updatePayload.price = report.reported_price
+    // price_verified is the switch that shows a price on the site (false reads
+    // as TBC). How far the price can be trusted is price_source and
+    // price_confidence, written below.
     updatePayload.price_verified = true
-    updatePayload.last_verified = now
-    updatePayload.price_verified_at = now
+    // The page changes now, whatever its checked date says: sitemap and
+    // structured-data dates read updated_at.
+    updatePayload.updated_at = now
+    updatePayload.last_verified = checkedAt
+    updatePayload.price_verified_at = checkedAt
     updatePayload.price_source = priceSource
     updatePayload.price_confidence = priceConfidence
     if (report.beer_type) {
@@ -147,7 +162,7 @@ export async function reviewPriceReport(
         change_type: 'update',
         source: priceSource,
         changed_at: now,
-        verified_at: now,
+        verified_at: checkedAt,
         confidence: priceConfidence,
       })
       if (historyErr) followUpErrors.push('price history was not recorded: ' + historyErr.message)

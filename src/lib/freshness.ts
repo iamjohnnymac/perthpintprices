@@ -54,7 +54,7 @@ export function getFreshness(lastVerified: string | null): FreshnessInfo {
   if (!lastVerified) {
     return {
       level: 'unknown',
-      label: 'Unverified',
+      label: 'Not checked',
       daysAgo: null,
       color: 'text-gray-mid',
       bgColor: 'bg-off-white',
@@ -69,7 +69,7 @@ export function getFreshness(lastVerified: string | null): FreshnessInfo {
 
   return {
     level: 'verified',
-    label: 'Verified',
+    label: 'Checked',
     daysAgo,
     color: 'text-green',
     bgColor: 'bg-green-pale',
@@ -78,15 +78,29 @@ export function getFreshness(lastVerified: string | null): FreshnessInfo {
 }
 
 export function formatVerifiedDate(lastVerified: string | null): string {
-  if (!lastVerified) return 'Never verified'
+  if (!lastVerified) return 'Not checked yet'
   const date = new Date(lastVerified)
   const now = new Date()
   const diffMs = now.getTime() - date.getTime()
   const daysAgo = Math.floor(diffMs / MS_PER_DAY)
 
-  if (daysAgo === 0) return 'Verified today'
-  if (daysAgo === 1) return 'Verified yesterday'
-  if (daysAgo < 7) return `Verified ${daysAgo}d ago`
-  if (daysAgo < 30) return `Verified ${Math.floor(daysAgo / 7)}w ago`
-  return `Verified ${date.toLocaleDateString('en-AU', { day: 'numeric', month: 'short' })}`
+  if (daysAgo === 0) return 'Checked today'
+  if (daysAgo === 1) return 'Checked yesterday'
+  if (daysAgo < 7) return `Checked ${daysAgo}d ago`
+  if (daysAgo < 30) return `Checked ${Math.floor(daysAgo / 7)}w ago`
+  return `Checked ${date.toLocaleDateString('en-AU', { day: 'numeric', month: 'short' })}`
+}
+
+/** The latest readable timestamp that is not in the future, or null. */
+export function latestTimestamp(values: Array<string | null | undefined>, now: Date = new Date()): string | null {
+  let latest: string | null = null
+  let latestTime = -Infinity
+  for (const value of values) {
+    if (!value) continue
+    const time = new Date(value).getTime()
+    if (Number.isNaN(time) || time > now.getTime() || time <= latestTime) continue
+    latest = value
+    latestTime = time
+  }
+  return latest
 }

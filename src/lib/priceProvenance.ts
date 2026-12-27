@@ -160,3 +160,63 @@ function hasSourceUrl(value: unknown): boolean {
     typeof value.source_url === 'string' &&
     value.source_url.trim().length > 0
 }
+
+// A timestamp exactly as Postgres returns one: date, time, optional fraction of
+// any length, and a zone. Anything looser is left to Date(), which guesses.
+const STORED_TIMESTAMP = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:Z|([+-])(\d{2})(?::?(\d{2}))?)$/
+
+// Reads a stored timestamp without Date(): whole seconds since the epoch in
+// milliseconds, plus the fraction of a second as text. Null when the text is
+// not a real moment (30 February, hour 24, an offset past 15:59).
+function readStoredTimestamp(value: unknown): { seconds: number; fraction: string } | null {
+  if (typeof value !== 'string') return null
+  const match = STORED_TIMESTAMP.exec(value)
+  if (!match) return null
+  const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number)
+  const offsetHours = Number(match[9] ?? 0)
+  const offsetMinutes = Number(match[10] ?? 0)
+  if (hour > 23 || minute > 59 || second > 59 || offsetHours > 15 || offsetMinutes > 59) return null
+
+  const local = new Date(0)
+  local.setUTCFullYear(year, month - 1, day)
+  local.setUTCHours(hour, minute, second, 0)
+  if (local.getUTCFullYear() !== year || local.getUTCMonth() !== month - 1 || local.getUTCDate() !== day) return null
+
+  const offset = (offsetHours * 60 + offsetMinutes) * 60_000
+  return { seconds: local.getTime() - (match[8] === '-' ? -offset : offset), fraction: match[7] ?? '' }
+}
+
+// The public checked date of an approved price report is the report's recorded
+// date. The admin sees that date on the queue row and accepts it by approving,
+// the same way the price is accepted: nothing here proves when a report really
+// arrived. Returns the stored text unchanged, so the pub keeps the same instant
+// to the microsecond. A missing, malformed, impossible or future value gives
+// null, and such a report cannot be approved.
+export function reportCheckedAt(createdAt: unknown, now: Date): string | null {
+  const stored = readStoredTimestamp(createdAt)
+  if (!stored) return null
+
+  // Whole seconds first, then the fraction as text, so a value one microsecond
+  // after now still counts as the future.
+  const nowMs = now.getTime()
+  const nowSeconds = Math.floor(nowMs / 1000) * 1000
+  if (stored.seconds > nowSeconds) return null
+  if (stored.seconds === nowSeconds) {
+    const nowFraction = String(nowMs - nowSeconds).padStart(3, '0')
+    const width = Math.max(stored.fraction.length, nowFraction.length)
+    if (stored.fraction.padEnd(width, '0') > nowFraction.padEnd(width, '0')) return null
+  }
+  return createdAt as string
+}
+
+/** A checked date as the pub page prints it: Perth calendar day, with the year. */
+export function formatCheckedDate(checkedAt: string): string {
+  const stored = readStoredTimestamp(checkedAt)
+  if (!stored) return ''
+  return new Date(stored.seconds).toLocaleDateString('en-AU', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'Australia/Perth',
+  })
+}

@@ -3,10 +3,12 @@ import { describe, it } from 'node:test'
 
 import {
   describePriceSource,
+  formatCheckedDate,
   normalizeReportSubmissionSource,
   normalizePriceConfidence,
   priceReportConfidence,
   priceReportSource,
+  reportCheckedAt,
   reportSubmissionSource,
   reportSubmissionSourceLabel,
 } from './priceProvenance'
@@ -73,5 +75,67 @@ describe('price provenance helpers', () => {
     assert.equal(describePriceSource('venue_submission'), 'from the venue')
     assert.equal(describePriceSource('aggregator_lead'), 'spotted online')
     assert.equal(describePriceSource(null), null)
+  })
+
+  it('gives an approved report the date its queue row shows, in Perth time with the year', () => {
+    const now = new Date('2026-12-27T04:00:00.000Z')
+
+    // Two minutes apart either side of Perth midnight: different published days.
+    assert.equal(formatCheckedDate(reportCheckedAt('2026-12-13T15:59:00.000Z', now)!), '13 Dec 2026')
+    assert.equal(formatCheckedDate(reportCheckedAt('2026-12-13T16:01:00.000Z', now)!), '14 Dec 2026')
+    assert.equal(formatCheckedDate(reportCheckedAt('2026-12-14T00:01:00+08:00', now)!), '14 Dec 2026')
+    assert.equal(formatCheckedDate(reportCheckedAt('2001-01-01T00:00:00+00:00', now)!), '1 Jan 2001')
+    // Postgres forms the browser's own date parser would refuse or guess at.
+    assert.equal(formatCheckedDate('2026-12-13T16:01:00.123456+08'), '13 Dec 2026')
+    assert.equal(formatCheckedDate('2026-12-13 23:59:59.999999+08'), '13 Dec 2026')
+    assert.equal(formatCheckedDate('2026-12-13T16:00:00.000000+00:00'), '14 Dec 2026')
+    assert.equal(formatCheckedDate('not-a-date'), '')
+  })
+
+  it('returns the stored timestamp unchanged, to the microsecond', () => {
+    const now = new Date('2026-12-27T04:00:00.000Z')
+
+    for (const stored of [
+      '2026-12-13T16:01:00.123456+00:00',
+      '2026-12-13 16:01:00.123456+00',
+      '2026-12-13T16:01:00Z',
+      '2026-12-14T00:01:00.5+08:00',
+      '2026-12-13T08:31:00-0730',
+      '2024-02-29T00:00:00+00:00',
+      '2026-12-27T04:00:00.000000+00:00',
+      '2026-12-27T12:00:00+08:00',
+    ]) {
+      assert.equal(reportCheckedAt(stored, now), stored)
+    }
+  })
+
+  it('counts a timestamp one microsecond after now as the future', () => {
+    const now = new Date('2026-12-27T15:00:00.000Z')
+    assert.equal(reportCheckedAt('2026-12-27T15:00:00.000000+00:00', now), '2026-12-27T15:00:00.000000+00:00')
+    assert.equal(reportCheckedAt('2026-12-27T15:00:00.000001+00:00', now), null)
+    assert.equal(reportCheckedAt('2026-12-27T15:00:00.0000000001Z', now), null)
+    assert.equal(reportCheckedAt('2026-12-27T15:00:00.001+00:00', now), null)
+    assert.equal(reportCheckedAt('2026-12-27T23:00:00.000001+08:00', now), null)
+
+    const later = new Date('2026-12-27T15:00:00.250Z')
+    assert.equal(reportCheckedAt('2026-12-27T15:00:00.25+00:00', later), '2026-12-27T15:00:00.25+00:00')
+    assert.equal(reportCheckedAt('2026-12-27T15:00:00.249999+00:00', later), '2026-12-27T15:00:00.249999+00:00')
+    assert.equal(reportCheckedAt('2026-12-27T15:00:00.250001+00:00', later), null)
+    assert.equal(reportCheckedAt('2026-12-27T15:00:01+00:00', later), null)
+  })
+
+  it('gives no checked date when the report date is missing, malformed, impossible or in the future', () => {
+    const now = new Date('2026-12-27T04:00:00.000Z')
+
+    for (const value of [
+      undefined, null, '', 'not-a-date', 'infinity', 20261213, {}, new Date('2026-12-13T00:00:00Z'),
+      '2026-12-13', '2026-12-13 Mar', 'Dec 13 2026', '2026-12-13T16:01:00', '2026-12-13t16:01:00z',
+      ' 2026-12-13T16:01:00Z', '2026-12-13T16:01:00Z junk',
+      '2026-02-30T00:00:00Z', '2026-13-01T00:00:00Z', '2026-12-13T24:00:00Z', '2026-12-13T12:60:00Z', '2026-12-13T12:00:60Z',
+      '2026-12-13T12:00:00+9999', '2026-12-13T12:00:00+16:00', '0012-01-01 10:30:00',
+      '2026-12-27T04:00:00.001Z', '2999-01-01T00:00:00.000Z',
+    ]) {
+      assert.equal(reportCheckedAt(value, now), null, String(value))
+    }
   })
 })

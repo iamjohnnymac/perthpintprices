@@ -66,6 +66,19 @@ test('emits schema-valid priceRange bands, not pint-price sentences', () => {
   assert.doesNotMatch(JSON.stringify(fair), /per pint/)
 })
 
+test('dateModified follows a later approval, not only the checked date', () => {
+  const now = new Date('2026-12-27T15:30:00.000Z')
+  const modified = (overrides: Partial<Pub>) =>
+    (buildPubJsonLd(makePub(overrides), 10, now)['@graph'] as Record<string, unknown>[])[0].dateModified
+
+  // Checked date 13 December, approved 27 December at 3pm UTC: the approval instant, to the second.
+  assert.equal(modified({ lastVerified: '2026-12-13T02:00:00.000Z', updatedAt: '2026-12-27T15:00:00.000Z' }), '2026-12-27T15:00:00.000Z')
+  assert.equal(modified({ lastVerified: '2026-12-27T01:00:00.000Z', updatedAt: '2026-04-19T02:00:00.000Z' }), '2026-12-27T01:00:00.000Z')
+  // A future or unreadable stamp never replaces a real one.
+  assert.equal(modified({ lastVerified: '2026-12-13T02:00:00.000Z', updatedAt: '2099-01-01T00:00:00.000Z' }), '2026-12-13T02:00:00.000Z')
+  assert.equal(modified({ lastVerified: '2026-12-13T02:00:00.000Z', updatedAt: 'not-a-date' }), '2026-12-13T02:00:00.000Z')
+})
+
 test('omits priceRange and dateModified when source data is missing', () => {
   const jsonLd = buildPubJsonLd(makePub({ regularPrice: null, price: null, lastVerified: null }), 10)
   const [webPage, barOrPub] = jsonLd['@graph'] as Record<string, unknown>[]

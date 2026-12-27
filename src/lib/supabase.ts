@@ -8,6 +8,7 @@ import { normalizePriceConfidence } from '@/lib/priceProvenance'
 import { getPintPriceStats } from '@/lib/pintPriceStats'
 import { isCanonicalPubLinkEligible } from '@/lib/internalLinks'
 import { toSuburbSlug } from './urls'
+import { latestTimestamp } from './freshness'
 
 function titleCase(str: string): string {
   if (!str) return str
@@ -106,6 +107,7 @@ function toPub(row: any): Pub {
     priceVerifiedAt: row.price_verified_at || null,
     priceConfidence: normalizePriceConfidence(row.price_confidence),
     lastUpdated: row.last_updated || undefined,
+    updatedAt: row.updated_at || undefined,
     sunsetSpot: row.sunset_spot || false,
     priceVerified: row.price_verified !== false,
     hasTab: row.has_tab === true,
@@ -274,7 +276,7 @@ export async function getPubsLite(): Promise<PubLite[]> {
 export async function getPubBySlug(slug: string): Promise<Pub | null> {
   const { data, error } = await supabase
     .from('pubs')
-    .select(PUB_FULL_COLUMNS)
+    .select(`${PUB_FULL_COLUMNS}, updated_at`)
     .eq('slug', slug)
     .maybeSingle()
   
@@ -396,7 +398,9 @@ export function toIndexablePubSlugPairs(rows: PubSitemapRow[], now?: Date): Inde
       return {
         slug: row.slug,
         suburb: row.suburb,
-        lastModified: row.last_verified || row.updated_at || row.last_updated || null,
+        // last_verified is the recorded checked date. Approving a report later
+        // changes the page then and stamps updated_at, so the newer one wins.
+        lastModified: latestTimestamp([row.last_verified, row.updated_at], now) || latestTimestamp([row.last_updated], now),
         dataScore: indexability.dataScore,
         indexabilityTier: indexability.tier,
         isIndexable: indexability.isIndexable,

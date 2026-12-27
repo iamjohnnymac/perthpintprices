@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { NextRequest } from 'next/server'
+import { formatCheckedDate, reportCheckedAt } from '@/lib/priceProvenance'
 import { handleAdminReview } from './route'
 
 describe('admin review authentication', () => {
@@ -39,6 +40,7 @@ function reviewClient(report: ReportRow, pubs: PubRow[], failing: FailingWrite[]
   const reportRow: ReportRow = { status: 'pending', ...report }
   const pubUpdates: Array<{ slug: unknown; payload: Record<string, unknown> }> = []
   const reportUpdates: Array<Record<string, unknown>> = []
+  const historyInserts: Array<Record<string, unknown>> = []
   const failingWrites = failing as string[]
   const fail = (write: string) => failingWrites.includes(write)
     ? { message: `simulated ${write} failure` }
@@ -62,7 +64,10 @@ function reviewClient(report: ReportRow, pubs: PubRow[], failing: FailingWrite[]
         columns = selected
         return builder
       },
-      insert: async () => ({ data: null, error: fail(`${table}.insert`) }),
+      insert: async (row: Record<string, unknown>) => {
+        if (table === 'price_history') historyInserts.push(row)
+        return { data: null, error: fail(`${table}.insert`) }
+      },
       update(payload: Record<string, unknown>) {
         updatePayload = payload
         if (table === 'price_reports') reportUpdates.push(payload)
@@ -94,6 +99,7 @@ function reviewClient(report: ReportRow, pubs: PubRow[], failing: FailingWrite[]
   return {
     pubUpdates,
     reportUpdates,
+    historyInserts,
     async rpc(name: string) {
       return name === 'reserve_admin_auth_attempt'
         ? { data: { allowed: true }, error: null }
@@ -122,7 +128,14 @@ async function reviewPrice(
     revalidateTag: tag => { tags.push(tag) },
     revalidatePath: path => { paths.push(path) },
   })
-  return { response, tags, paths, pubUpdates: client.pubUpdates, reportUpdates: client.reportUpdates }
+  return {
+    response,
+    tags,
+    paths,
+    pubUpdates: client.pubUpdates,
+    reportUpdates: client.reportUpdates,
+    historyInserts: client.historyInserts,
+  }
 }
 
 const haynes = { slug: 'haynes-bar-and-grill', suburb: 'Armadale' }
@@ -134,6 +147,7 @@ const regularReport = {
   report_type: 'price_report',
   submission_source: 'manual',
   notes: null,
+  created_at: '2026-12-13T03:20:00.000Z',
 }
 
 describe('admin price report cache invalidation', () => {
@@ -202,6 +216,161 @@ describe('admin price report cache invalidation', () => {
     const missingPub = await reviewPrice(regularReport, [], { action: 'approve' })
     assert.equal(missingPub.response.status, 404)
     assert.deepEqual([missingPub.tags, missingPub.paths], [[], []])
+  })
+})
+
+describe('admin price report checked date', () => {
+  const REPORTED = '2026-12-13T03:20:00.000Z'
+  const approvedAfter = Date.parse('2026-12-20T00:00:00.000Z')
+
+  it('stamps the recorded report date, not the day it was approved', async () => {
+    const { response, pubUpdates, historyInserts, reportUpdates } = await reviewPrice(
+      { ...regularReport, created_at: REPORTED },
+      [haynes],
+      { action: 'approve' },
+    )
+    const payload = pubUpdates[0].payload
+
+    assert.equal(response.status, 200)
+    assert.equal(payload.last_verified, REPORTED)
+    assert.equal(payload.price_verified_at, REPORTED)
+    assert.equal(historyInserts[0].verified_at, REPORTED)
+    // When the row changed and when the admin reviewed it are still approval time.
+    assert.ok(Date.parse(String(payload.last_updated)) > approvedAfter)
+    assert.equal(historyInserts[0].changed_at, payload.last_updated)
+    assert.equal(reportUpdates.at(-1)?.verified_at, payload.last_updated)
+    // The page-modified stamp is the approval instant, not the checked date.
+    assert.equal(payload.updated_at, payload.last_updated)
+  })
+
+  it('ignores the date the reporter typed, whatever it says', async () => {
+    for (const observed_at of ['2026-12-11T09:00:00.000Z', '2026-03-12T00:00:00.000Z', '2001-12-01T10:30:00.000Z', '2999-01-01T00:00:00.000Z']) {
+      const { pubUpdates, historyInserts } = await reviewPrice(
+        { ...regularReport, created_at: REPORTED, observed_at },
+        [haynes],
+        { action: 'approve' },
+      )
+
+      assert.equal(pubUpdates[0].payload.last_verified, REPORTED, observed_at)
+      assert.equal(pubUpdates[0].payload.price_verified_at, REPORTED, observed_at)
+      assert.equal(historyInserts[0].verified_at, REPORTED, observed_at)
+    }
+  })
+
+  it('publishes the same Perth day the queue row showed, either side of midnight', async () => {
+    // Two minutes apart, and both "13d ago" in the queue, but different Perth days.
+    for (const [created_at, perthDay] of [
+      ['2026-12-13T15:59:00.000Z', '13 Dec 2026'],
+      ['2026-12-13T16:01:00.000Z', '14 Dec 2026'],
+    ]) {
+      const shown = reportCheckedAt(created_at, new Date())
+      const { pubUpdates, historyInserts } = await reviewPrice(
+        { ...regularReport, created_at },
+        [haynes],
+        { action: 'approve' },
+      )
+
+      assert.equal(formatCheckedDate(String(shown)), perthDay)
+      assert.equal(pubUpdates[0].payload.last_verified, shown)
+      assert.equal(pubUpdates[0].payload.price_verified_at, shown)
+      assert.equal(historyInserts[0].verified_at, shown)
+      assert.equal(formatCheckedDate(String(pubUpdates[0].payload.last_verified)), perthDay)
+    }
+  })
+
+  it('keeps the recorded instant to the microsecond in all three evidence fields', async () => {
+    const created_at = '2026-12-13T16:01:00.123456+00:00'
+    const { response, pubUpdates, historyInserts } = await reviewPrice(
+      { ...regularReport, created_at },
+      [haynes],
+      { action: 'approve' },
+    )
+
+    assert.equal(response.status, 200)
+    assert.equal(pubUpdates[0].payload.last_verified, created_at)
+    assert.equal(pubUpdates[0].payload.price_verified_at, created_at)
+    assert.equal(historyInserts[0].verified_at, created_at)
+  })
+
+  it('treats a report dated one microsecond after the approval as the future', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-27T15:00:00.000Z') })
+
+    const atApproval = await reviewPrice(
+      { ...regularReport, created_at: '2026-12-27T15:00:00.000000+00:00' },
+      [haynes],
+      { action: 'approve' },
+    )
+    assert.equal(atApproval.response.status, 200)
+    assert.equal(atApproval.pubUpdates.length, 1)
+
+    const justAfter = await reviewPrice(
+      { ...regularReport, created_at: '2026-12-27T15:00:00.000001+00:00' },
+      [haynes],
+      { action: 'approve' },
+    )
+    assert.equal(justAfter.response.status, 409)
+    assert.deepEqual(
+      [justAfter.pubUpdates.length, justAfter.historyInserts.length, justAfter.reportUpdates.length, justAfter.tags, justAfter.paths],
+      [0, 0, 0, [], []],
+    )
+  })
+
+  it('refuses a regular price whose report date is missing, unreadable or in the future, and writes nothing', async () => {
+    for (const created_at of [undefined, null, '', 'not-a-date', 'infinity', 20261213, '2026-12-13', '2026-02-30T00:00:00Z', '2999-01-01T00:00:00.000Z']) {
+      const { response, pubUpdates, historyInserts, reportUpdates, tags, paths } = await reviewPrice(
+        { ...regularReport, created_at },
+        [haynes],
+        { action: 'approve' },
+      )
+
+      assert.equal(response.status, 409, String(created_at))
+      assert.match((await response.json()).error, /no usable date/)
+      assert.equal(pubUpdates.length, 0, String(created_at))
+      assert.equal(historyInserts.length, 0, String(created_at))
+      assert.equal(reportUpdates.length, 0, String(created_at))
+      assert.deepEqual([tags, paths], [[], []], String(created_at))
+    }
+  })
+
+  it('still lets a report with no usable date be rejected', async () => {
+    const { response, reportUpdates } = await reviewPrice(
+      { ...regularReport, created_at: null },
+      [haynes],
+      { action: 'reject' },
+    )
+
+    assert.equal(response.status, 200)
+    assert.equal(reportUpdates.at(-1)?.status, 'rejected')
+  })
+
+  it('shows a community report as a dated local report at medium confidence', async () => {
+    const { pubUpdates, historyInserts } = await reviewPrice(
+      { ...regularReport, submission_source: 'tier_c_report_hero', created_at: REPORTED },
+      [haynes],
+      { action: 'approve' },
+    )
+    const payload = pubUpdates[0].payload
+
+    assert.equal(payload.price, 9)
+    assert.equal(payload.beer_type, 'House Lager')
+    assert.equal(payload.price_source, 'crowdsourced')
+    assert.equal(payload.price_confidence, 'medium')
+    // Still switched on for display: false would show the pub as TBC.
+    assert.equal(payload.price_verified, true)
+    assert.equal(historyInserts[0].source, 'crowdsourced')
+    assert.equal(historyInserts[0].confidence, 'medium')
+  })
+
+  it('leaves the checked date alone for a happy-hour price, whatever the report date', async () => {
+    const { pubUpdates, historyInserts } = await reviewPrice(
+      { ...regularReport, report_type: 'happy_hour_report', created_at: null },
+      [haynes],
+      { action: 'approve' },
+    )
+
+    assert.equal('last_verified' in pubUpdates[0].payload, false)
+    assert.equal('price_verified_at' in pubUpdates[0].payload, false)
+    assert.equal(historyInserts.length, 0)
   })
 })
 

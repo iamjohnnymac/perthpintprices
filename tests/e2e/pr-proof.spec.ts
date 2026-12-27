@@ -47,6 +47,22 @@ test('pub page renders price, freshness, map, and nearby prices', async ({ page 
   await attachProof(page, testInfo, 'pub-page')
 })
 
+test('suburb page lists its venues with a checked status, not a verified one', async ({ page }, testInfo) => {
+  await page.goto('/northbridge')
+
+  await expect(page.getByRole('heading', { name: /All Venues - Cheapest First/i })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'The Court Hotel' }).first()).toBeAttached()
+  const venues = page.locator('section', { has: page.getByRole('heading', { name: /All Venues - Cheapest First/i }) })
+  await expect(venues).not.toContainText(/verified/i)
+  // The status column only shows on wide screens.
+  if (testInfo.project.name.startsWith('desktop')) {
+    await expect(venues.getByRole('columnheader', { name: 'Status' })).toBeVisible()
+    await expect(venues.getByText(/^Checked( today| yesterday| \d+[dw] ago| \d{1,2} [A-Z][a-z]{2,4})$/).first()).toBeVisible()
+  }
+
+  await attachProof(page, testInfo, 'suburb-page')
+})
+
 test('discover and happy-hour pages render their primary experiences', async ({ page }, testInfo) => {
   await page.goto('/discover')
   await expect(page.getByRole('heading', { name: /where to find a cheap pint/i })).toBeAttached()
