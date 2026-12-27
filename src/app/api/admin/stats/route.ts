@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { fetchLatestPriceSnapshot } from '@/lib/priceSnapshots'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { authenticateAdminRequest } from '@/lib/adminAuth'
-import { priceReportKind, priceReportPreview, priceReportValues, PUB_STATE_COLUMNS, toPubState } from '@/lib/priceReportApproval'
+import { priceReportKind, priceReportValues, PUB_STATE_COLUMNS, toLoadedReport, toPubState } from '@/lib/priceReportApproval'
 
 export const dynamic = 'force-dynamic'
 export const revalidate = 0
@@ -129,7 +129,7 @@ export async function handleAdminStats(request: NextRequest, deps: AdminStatsDep
           // What approving would write, from the function the approval itself uses.
           values: r.status === 'pending' ? priceReportValues(r, now) : null,
           // Sent back with an approval, so a report that has changed since is refused.
-          preview: priceReportPreview(r, now),
+          loaded: toLoadedReport(r),
         })),
       },
       snapshot: snapshotResult || null,

@@ -10,7 +10,7 @@
 -- report produced.
 --
 -- review_price_report() makes approve and reject one transaction. It locks the
--- report, then the pub (always in that order), refuses unless the pub is still
+-- report, then the pub (always in that order), refuses unless both are still
 -- what the admin was shown, writes, and stores the link on the report.
 --
 -- The link lives on price_reports, which has no public SELECT policy, and not on
@@ -27,7 +27,7 @@
 --   select id, applied_pub_id, applied_history_id, applied_before
 --     from public.price_reports where applied_pub_id is not null;
 -- Then:
---   drop function public.review_price_report(uuid, text, bigint, jsonb, jsonb, jsonb);
+--   drop function public.review_price_report(uuid, text, bigint, jsonb, jsonb, jsonb, jsonb);
 --   drop policy "Review links are written by the server only" on public.price_reports;
 --   alter table public.price_reports drop column applied_before,
 --     drop column applied_history_id, drop column applied_pub_id;
@@ -69,18 +69,24 @@ create policy "Review links are written by the server only" on public.price_repo
 --                      beer_type clears the pub's beer, because nothing says
 --                      the new price is for the old one.
 --                      Happy hour: {path: "happy_hour", happy_hour_price}.
+-- p_expected_report:   the report as the admin's page loaded it: pub_slug,
+--                      report_type, submission_source, reported_price, beer_type,
+--                      evidence_text, source_url, notes, observed_at, created_at.
+--                      Send what was loaded, never a fresh read of the report:
+--                      the comparison is what notices an edit in between.
 --
 -- Returns jsonb with a "result" of applied, already_applied, rejected, conflict,
--- not_found, not_pending or pub_not_found. A malformed call, or a value the
--- report does not support, raises 22023 instead. Only applied and rejected
--- change anything.
+-- report_changed, not_found, not_pending or pub_not_found. A malformed call, or a
+-- value the report does not support, raises 22023 instead. Only applied and
+-- rejected change anything.
 create or replace function public.review_price_report(
   p_report_id uuid,
   p_action text,
   p_pub_id bigint default null,
   p_expected_identity jsonb default null,
   p_expected_before jsonb default null,
-  p_values jsonb default null
+  p_values jsonb default null,
+  p_expected_report jsonb default null
 )
 returns jsonb
 language plpgsql
@@ -90,6 +96,13 @@ set timezone = 'UTC'
 as $$
 declare
   c_identity_keys constant text[] := array['id', 'slug', 'name', 'suburb'];
+  c_report_keys constant text[] := array[
+    'pub_slug', 'report_type', 'submission_source', 'reported_price', 'beer_type',
+    'evidence_text', 'source_url', 'notes', 'observed_at', 'created_at'
+  ];
+  -- The first moment src/lib/priceProvenance.ts can read: years have four digits
+  -- and there is no year 0. Also rules out '-infinity'.
+  c_first_date constant timestamptz := '0001-01-01T00:00:00Z';
   c_text constant text := '[^\u0009-\u000D\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]';
   v_report public.price_reports%rowtype;
   v_pub public.pubs%rowtype;
@@ -140,6 +153,46 @@ begin
     return jsonb_build_object('result', 'rejected', 'report_id', v_report.id);
   end if;
 
+  if p_pub_id is null
+    or jsonb_typeof(p_expected_identity) is distinct from 'object'
+    or jsonb_typeof(p_expected_before) is distinct from 'object'
+    or jsonb_typeof(p_values) is distinct from 'object'
+    or jsonb_typeof(p_expected_report) is distinct from 'object'
+  then
+    raise exception 'a pub id, the expected identity, the expected before-state, the values and the expected report are required'
+      using errcode = '22023';
+  end if;
+
+  select array_agg(key order by key) into v_missing
+  from unnest(c_report_keys) as key where not p_expected_report ? key;
+  if v_missing is not null then
+    raise exception 'missing keys: report.%', array_to_string(v_missing, ', report.') using errcode = '22023';
+  end if;
+  select array_agg(key order by key) into v_unexpected
+  from jsonb_object_keys(p_expected_report) as key where key <> all (c_report_keys);
+  if v_unexpected is not null then
+    raise exception 'unexpected keys: report.%', array_to_string(v_unexpected, ', report.') using errcode = '22023';
+  end if;
+
+  -- The approval is of the report the admin read. Everything below is worked out
+  -- from the locked row, so it has to be that same report. Text matches exactly
+  -- as stored, the price as a number, and a time however its zone is written.
+  if p_expected_report - array['reported_price', 'observed_at', 'created_at'] is distinct from jsonb_build_object(
+      'pub_slug', v_report.pub_slug,
+      'report_type', v_report.report_type,
+      'submission_source', v_report.submission_source,
+      'beer_type', v_report.beer_type,
+      'evidence_text', v_report.evidence_text,
+      'source_url', v_report.source_url,
+      'notes', v_report.notes
+    )
+    or (p_expected_report->>'reported_price')::numeric is distinct from v_report.reported_price
+    or (p_expected_report->>'observed_at')::timestamptz is distinct from v_report.observed_at
+    or (p_expected_report->>'created_at')::timestamptz is distinct from v_report.created_at
+  then
+    return jsonb_build_object('result', 'report_changed', 'report_id', v_report.id);
+  end if;
+
   -- What this report can be approved as. Stale flags and aggregator leads carry
   -- no price that can be published.
   if coalesce(v_report.report_type, '') not in ('price_report', 'happy_hour_report')
@@ -161,14 +214,6 @@ begin
     v_value_keys := array['path', 'price', 'price_source', 'price_confidence', 'checked_at', 'beer_type'];
   end if;
 
-  if p_pub_id is null
-    or jsonb_typeof(p_expected_identity) is distinct from 'object'
-    or jsonb_typeof(p_expected_before) is distinct from 'object'
-    or jsonb_typeof(p_values) is distinct from 'object'
-  then
-    raise exception 'a pub id, the expected identity, the expected before-state and the values are required'
-      using errcode = '22023';
-  end if;
   if (p_values->>'path') is distinct from (case when v_happy_hour then 'happy_hour' else 'regular' end) then
     raise exception 'the path does not match the report type' using errcode = '22023';
   end if;
@@ -244,16 +289,17 @@ begin
     end if;
 
     -- The one checked date this report supports: when an official menu was read, if
-    -- that is recorded and no later than the report's arrival, otherwise the arrival.
+    -- that is recorded, readable and no later than the report's arrival, otherwise
+    -- the arrival.
     v_checked_at := case
       when v_report.submission_source = 'official_menu'
-        and isfinite(v_report.observed_at)
+        and v_report.observed_at >= c_first_date
         and v_report.observed_at <= v_report.created_at
       then v_report.observed_at
       else v_report.created_at
     end;
     if v_report.created_at is null
-      or not isfinite(v_report.created_at)
+      or v_report.created_at < c_first_date
       or v_report.created_at > v_now
       or (p_values->>'checked_at')::timestamptz is distinct from v_checked_at
     then
@@ -324,13 +370,13 @@ begin
 end;
 $$;
 
-revoke all on function public.review_price_report(uuid, text, bigint, jsonb, jsonb, jsonb)
+revoke all on function public.review_price_report(uuid, text, bigint, jsonb, jsonb, jsonb, jsonb)
   from public, anon, authenticated;
-grant execute on function public.review_price_report(uuid, text, bigint, jsonb, jsonb, jsonb) to service_role;
+grant execute on function public.review_price_report(uuid, text, bigint, jsonb, jsonb, jsonb, jsonb) to service_role;
 
 commit;
 
 -- Verify in the SQL editor (expect false, false, true, and one row):
---   select has_function_privilege(r, 'public.review_price_report(uuid,text,bigint,jsonb,jsonb,jsonb)', 'execute')
+--   select has_function_privilege(r, 'public.review_price_report(uuid,text,bigint,jsonb,jsonb,jsonb,jsonb)', 'execute')
 --     from unnest(array['anon', 'authenticated', 'service_role']) as r;
 --   select policyname from pg_policies where tablename = 'price_reports' and permissive = 'RESTRICTIVE';

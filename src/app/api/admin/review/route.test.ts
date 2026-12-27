@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { NextRequest } from 'next/server'
-import { priceReportPreview, toPubState } from '@/lib/priceReportApproval'
+import { toLoadedReport, toPubState } from '@/lib/priceReportApproval'
 import { handleAdminStats } from '../stats/route'
 import { handleAdminReview } from './route'
 
@@ -22,6 +22,32 @@ describe('admin review authentication', () => {
 
     assert.equal(response.status, 429)
     assert.equal(response.headers.get('retry-after'), '700')
+  })
+})
+
+describe('a request that is not a JSON object', () => {
+  it('is refused before anything is read or written', async () => {
+    process.env.ADMIN_PASSWORD = 'correct-password'
+    for (const body of ['', '{"type": "price_report"', 'null', '[]', '"approve"', '7', 'true']) {
+      const touched: string[] = []
+      const client = {
+        async rpc(name: string) {
+          touched.push(name)
+          return { data: { allowed: true }, error: null }
+        },
+        from: (table: string) => touched.push(table),
+      }
+      const response = await handleAdminReview(new NextRequest('http://localhost/api/admin/review', {
+        method: 'POST',
+        headers: { authorization: 'Bearer correct-password', 'x-forwarded-for': '192.0.2.6' },
+        body,
+      }), { getServiceClient: () => client as never })
+
+      assert.equal(response.status, 400, body)
+      assert.deepEqual(await response.json(), { error: 'Missing type, id, or action' }, body)
+      // The sign-in limiter, and nothing after it.
+      assert.deepEqual(touched, ['reserve_admin_auth_attempt', 'clear_admin_rate_limit'], body)
+    }
   })
 })
 
@@ -55,6 +81,8 @@ const regularReport = {
   beer_type: 'House Lager',
   report_type: 'price_report',
   submission_source: 'manual',
+  source_url: null,
+  evidence_text: null,
   notes: null,
   observed_at: null,
   created_at: ARRIVED,
@@ -73,8 +101,8 @@ const staleFlag = { ...regularReport, report_type: 'outdated_flag', submission_s
 const { identity, fields } = toPubState(haynes)
 const shown = { action: 'approve', expected_identity: identity, expected_before: fields }
 
-/** The report as the queue would have shown it, unless the test says otherwise. */
-const previewOf = (report: Row | null) => priceReportPreview(report ?? regularReport, new Date())
+/** The report as the page would have loaded it, unless the test says otherwise. */
+const loadedFrom = (report: Row | null) => toLoadedReport(report ?? regularReport)
 
 const APPLIED = {
   result: 'applied',
@@ -99,7 +127,7 @@ function reviewClient(report: Row | null, answer: Partial<RpcAnswer> = {}, optio
   afterRead?: Row
 } = {}) {
   const stored = report && { ...report }
-  const preview = previewOf(report)
+  const loaded = loadedFrom(report)
   const decisions: Row[] = []
   const directWrites: Array<{ table: string; payload: Row }> = []
 
@@ -140,7 +168,7 @@ function reviewClient(report: Row | null, answer: Partial<RpcAnswer> = {}, optio
 
   return {
     stored,
-    preview,
+    loaded,
     decisions,
     directWrites,
     async rpc(name: string, args: Row) {
@@ -168,7 +196,7 @@ async function review(
   const response = await handleAdminReview(new NextRequest('http://localhost/api/admin/review', {
     method: 'POST',
     headers: { authorization: 'Bearer correct-password', 'x-forwarded-for': '192.0.2.4' },
-    body: JSON.stringify({ type: 'price_report', id: REPORT_ID, expected_report: client.preview, ...body }),
+    body: JSON.stringify({ type: 'price_report', id: REPORT_ID, expected_report: client.loaded, ...body }),
   }), {
     getServiceClient: () => client as never,
     revalidateTag: refresh(tags),
@@ -219,6 +247,18 @@ describe('approving a price report', () => {
         checked_at: ARRIVED,
         beer_type: 'House Lager',
       },
+      p_expected_report: {
+        pub_slug: haynes.slug,
+        report_type: 'price_report',
+        submission_source: 'manual',
+        reported_price: 9,
+        beer_type: 'House Lager',
+        evidence_text: null,
+        source_url: null,
+        notes: null,
+        observed_at: null,
+        created_at: ARRIVED,
+      },
     }])
   })
 
@@ -266,6 +306,8 @@ describe('approving a price report', () => {
 
   it('refuses a report that changed between the queue load and the approval', async () => {
     const changes: Array<[Row, Row]> = [
+      [regularReport, { pub_slug: 'the-norfolk-hotel' }],
+      [regularReport, { notes: 'Half pint price' }],
       [regularReport, { reported_price: 9.5 }],
       [regularReport, { beer_type: 'Swan Draught' }],
       [regularReport, { beer_type: null }],
@@ -276,8 +318,13 @@ describe('approving a price report', () => {
       [regularReport, { submission_source: 'venue_submission' }],
       [regularReport, { submission_source: null, notes: 'Submitted via menu scan' }],
       [regularReport, { created_at: '2026-12-13T03:20:00.123457+00:00' }],
+      // The confidence only depends on there being evidence and a link, so nothing
+      // else in the approval would notice different ones.
+      [officialReport, { evidence_text: 'House Lager schooner 9' }],
+      [officialReport, { source_url: 'https://example.test/another-menu' }],
+      [officialReport, { evidence_text: 'House Lager pint 9 ' }],
       [officialReport, { evidence_text: null }],
-      [officialReport, { source_url: '' }],
+      [regularReport, { evidence_text: '' }],
       [officialReport, { observed_at: '2026-12-11T09:30:00.654322+00:00' }],
       [officialReport, { observed_at: null }],
       [happyHourReport, { reported_price: 6 }],
@@ -286,7 +333,7 @@ describe('approving a price report', () => {
     ]
     for (const [loaded, change] of changes) {
       const client = reviewClient({ ...loaded, ...change }, { data: APPLIED })
-      const { status, body, tags } = await review(client, { ...shown, expected_report: previewOf(loaded) })
+      const { status, body, tags } = await review(client, { ...shown, expected_report: loadedFrom(loaded) })
 
       const label = JSON.stringify(change)
       assert.equal(status, 409, label)
@@ -295,28 +342,10 @@ describe('approving a price report', () => {
     }
   })
 
-  // The confidence only depends on there being evidence and a link, so nothing
-  // else in the approval would notice a different one.
-  for (const [field, edited] of [
-    ['evidence_text', 'House Lager schooner 9'],
-    ['source_url', 'https://example.test/another-menu'],
-  ]) {
-    it(`refuses a report whose ${field} was edited after the queue loaded`, async () => {
-      const report = { ...officialReport, [field]: edited }
-      assert.deepEqual({ ...previewOf(report), [field]: null }, { ...previewOf(officialReport), [field]: null })
-      const client = reviewClient(report, { data: APPLIED })
-      const { status, body } = await review(client, { ...shown, expected_report: previewOf(officialReport) })
-
-      assert.equal(status, 409)
-      assert.match(body.error, /This report changed since the page loaded/)
-      assert.deepEqual([client.decisions, client.directWrites], [[], []])
-    })
-  }
-
   it('refuses an approval that does not say what the report looked like', async () => {
     for (const report of [regularReport, happyHourReport, staleFlag]) {
-      const preview = previewOf(report)
-      for (const expected_report of [undefined, null, {}, 'yes', ...Object.keys(preview).map(key => without(preview, key))]) {
+      const loaded = loadedFrom(report)
+      for (const expected_report of [undefined, null, {}, 'yes', ...Object.keys(loaded).map(key => without(loaded, key))]) {
         const client = reviewClient(report, { data: APPLIED })
         const { status, body } = await review(client, { ...shown, expected_report })
         assert.equal(status, 400, JSON.stringify(expected_report))
@@ -328,9 +357,26 @@ describe('approving a price report', () => {
 
   it('gives a handled report its real status, whatever the page showed', async () => {
     const client = reviewClient({ ...regularReport, status: 'rejected', reported_price: 10 }, { data: { result: 'not_pending', status: 'rejected' } })
-    const { status, body } = await review(client, { ...shown, expected_report: previewOf(regularReport) })
+    const { status, body } = await review(client, { ...shown, expected_report: loadedFrom(regularReport) })
     assert.equal(status, 409)
     assert.match(body.error, /no longer pending/)
+    // What the page loaded goes to the database, not what this request read.
+    assert.deepEqual(client.decisions[0].p_expected_report, loadedFrom(regularReport))
+  })
+
+  it('says so when the database finds the report changed after this request read it', async () => {
+    for (const report of [officialReport, happyHourReport]) {
+      const client = reviewClient(report, { data: { result: 'report_changed', report_id: REPORT_ID } }, {
+        afterRead: { evidence_text: 'House Lager schooner 9' },
+      })
+      const { status, body, tags, paths } = await review(client, shown)
+
+      assert.equal(status, 409)
+      assert.match(body.error, /This report changed since the page loaded, so nothing was saved\. Reload/)
+      assert.equal(body.success, undefined)
+      assert.deepEqual(client.decisions.map(args => args.p_expected_report), [loadedFrom(report)])
+      assert.deepEqual([client.directWrites, tags, paths], [[], [], []])
+    }
   })
 
   it('returns what the database found when the pub has changed', async () => {
@@ -403,7 +449,7 @@ describe('the checked date of an approved price', () => {
   })
 
   it('falls back to the arrival when an official menu has no earlier observation time', async () => {
-    for (const observed_at of [undefined, null, '', 'yesterday', '2026-12-11', '2026-02-30T00:00:00Z', '-infinity', '2026-12-13T03:20:00.123457+00:00', '2999-01-01T00:00:00Z']) {
+    for (const observed_at of [null, '', 'yesterday', '2026-12-11', '2026-02-30T00:00:00Z', '-infinity', '0044-03-15T12:00:00+00:00 BC', '2026-12-13T03:20:00.123457+00:00', '2999-01-01T00:00:00Z']) {
       assert.equal((await checkedAt({ ...officialReport, observed_at })).sent, ARRIVED, String(observed_at))
     }
   })
@@ -416,7 +462,7 @@ describe('the checked date of an approved price', () => {
 
   it('refuses a report whose own date is missing, unreadable or in the future', async () => {
     for (const report of [regularReport, officialReport]) {
-      for (const created_at of [undefined, null, '', 'not-a-date', 'infinity', 20261213, '2026-12-13', '2026-02-30T00:00:00Z', '2999-01-01T00:00:00.000Z']) {
+      for (const created_at of [null, '', 'not-a-date', 'infinity', '0044-03-15T12:00:00+00:00 BC', 20261213, '2026-12-13', '2026-02-30T00:00:00Z', '2999-01-01T00:00:00.000Z']) {
         const { status, body, client } = await checkedAt({ ...report, created_at })
         assert.equal(status, 409, String(created_at))
         assert.match(body.error, /no usable date/)
@@ -437,6 +483,8 @@ describe('the checked date of an approved price', () => {
       officialReport,
       { ...officialReport, observed_at: '2026-12-14T00:00:00+00:00' },
       { ...officialReport, submission_source: null, notes: 'Submitted via menu scan' },
+      // Empty text is not the same as none, and must survive the trip.
+      { ...regularReport, beer_type: '', evidence_text: '', source_url: '', notes: ' ' },
       happyHourReport,
     ]) {
       const result = (data: unknown) => ({ data, count: 1, error: null })
@@ -464,12 +512,13 @@ describe('the checked date of an approved price', () => {
         action: 'approve',
         expected_identity: target.identity,
         expected_before: target.fields,
-        expected_report: queue.priceReports.recent[0].preview,
+        expected_report: queue.priceReports.recent[0].loaded,
       })
 
       assert.equal(status, 200)
       assert.deepEqual(queue.priceReports.recent[0].values, client.decisions[0].p_values)
       assert.equal(client.decisions[0].p_pub_id, haynes.id)
+      assert.deepEqual(client.decisions[0].p_expected_report, loadedFrom(report))
     }
   })
 })

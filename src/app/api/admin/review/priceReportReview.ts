@@ -1,4 +1,6 @@
-import { isSamePreview, priceReportKind, priceReportPreview, priceReportValues, readExpectedState } from '@/lib/priceReportApproval'
+import {
+  isSameReport, priceReportKind, priceReportValues, readExpectedReport, readExpectedState, toLoadedReport,
+} from '@/lib/priceReportApproval'
 import { toSuburbSlug } from '@/lib/urls'
 
 // Supabase reports an update that matched no row as a success, so the stale-flag
@@ -25,7 +27,7 @@ interface ReviewPriceReportArgs {
   expected_identity?: unknown
   /** The columns this approval overwrites, as the admin saw them. */
   expected_before?: unknown
-  /** The report as the admin saw it: priceReportPreview() from the queue. */
+  /** The report as the admin's page loaded it: toLoadedReport() from the queue. */
   expected_report?: unknown
 }
 
@@ -55,14 +57,14 @@ export async function reviewPriceReport(
     return { status: 404, body: { error: NOT_FOUND } }
   }
 
-  const sameReport = isSamePreview(expected_report, priceReportPreview(report, nowDate))
-  if (sameReport === null) {
+  const expectedReport = readExpectedReport(expected_report)
+  if (!expectedReport) {
     return { status: 400, body: { error: NO_EXPECTED_REPORT } }
   }
-  // Only a pending report can still be applied. One that was already handled gets
-  // its real status below. The database checks the values it publishes again,
-  // against the report it has locked.
-  if (!sameReport && report.status === 'pending') {
+  // A quick exit, not the guard: the report can still change after this read.
+  // review_price_report() makes the comparison that counts, on the row it has
+  // locked. One that was already handled gets its real status below.
+  if (report.status === 'pending' && !isSameReport(expectedReport, toLoadedReport(report))) {
     return { status: 409, body: { error: REPORT_CHANGED } }
   }
 
@@ -117,6 +119,8 @@ export async function reviewPriceReport(
     p_expected_identity: expected.identity,
     p_expected_before: expected.fields,
     p_values: values,
+    // What the page loaded, never the report read above.
+    p_expected_report: expectedReport,
   })
 }
 
@@ -167,6 +171,8 @@ async function decide(supabase: any, args: Record<string, unknown>) {
       return { status: 200, body: { success: true, action: 'rejected' } }
     case 'conflict':
       return { status: 409, body: { error: CONFLICT, found: data.found } }
+    case 'report_changed':
+      return { status: 409, body: { error: REPORT_CHANGED } }
     case 'not_pending':
       return { status: 409, body: { error: NOT_PENDING } }
     case 'not_found':

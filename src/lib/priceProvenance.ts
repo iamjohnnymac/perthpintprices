@@ -165,9 +165,13 @@ function hasSourceUrl(value: unknown): boolean {
 // any length, and a zone. Anything looser is left to Date(), which guesses.
 const STORED_TIMESTAMP = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:Z|([+-])(\d{2})(?::?(\d{2}))?)$/
 
+// 0001-01-01T00:00:00Z. review_price_report() starts at the same moment.
+const FIRST_SECOND = Date.parse('0001-01-01T00:00:00Z')
+
 // Reads a stored timestamp without Date(): whole seconds since the epoch in
 // milliseconds, plus the fraction of a second as text. Null when the text is
-// not a real moment (30 February, hour 24, an offset past 15:59).
+// not a real moment (30 February, hour 24, an offset past 15:59), or is before
+// year 1, where Postgres stops writing four-digit years without a "BC".
 interface StoredTimestamp {
   seconds: number
   fraction: string
@@ -188,7 +192,9 @@ function readStoredTimestamp(value: unknown): StoredTimestamp | null {
   if (local.getUTCFullYear() !== year || local.getUTCMonth() !== month - 1 || local.getUTCDate() !== day) return null
 
   const offset = (offsetHours * 60 + offsetMinutes) * 60_000
-  return { seconds: local.getTime() - (match[8] === '-' ? -offset : offset), fraction: match[7] ?? '' }
+  const seconds = local.getTime() - (match[8] === '-' ? -offset : offset)
+  if (year === 0 || seconds < FIRST_SECOND) return null
+  return { seconds, fraction: match[7] ?? '' }
 }
 
 // Whole seconds first, then the fraction as text, so one microsecond counts.

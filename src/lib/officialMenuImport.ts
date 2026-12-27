@@ -35,6 +35,13 @@ function skipReason(row: Record<string, unknown>, now: Date): string | null {
   if (!hasText(row.source_url)) return 'no source_url'
   if (!hasText(row.evidence_text)) return 'no evidence_text'
 
+  // Text is checked as written: converting it first can round the excess away.
+  if (typeof row.price === 'string') {
+    if (!/^\d+(\.\d+)?$/.test(row.price)) return 'price is not a plain amount such as 9.50'
+    if (!/^\d+(\.\d{1,2}0*)?$/.test(row.price)) return 'price has more than two decimals'
+  } else if (typeof row.price !== 'number') {
+    return 'price is not a number'
+  }
   const price = Number(row.price)
   if (!Number.isFinite(price) || price < 3 || price > 30) return 'price is not between $3 and $30'
   // The report column would round it, and publish a price the menu does not say.

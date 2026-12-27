@@ -68,6 +68,23 @@ describe('official menu import plan', () => {
     assert.ok(skipped.every(entry => entry.reason === 'price has more than two decimals'))
   })
 
+  it('checks a price given as text before converting it, which could round the excess away', () => {
+    assert.equal(Number('9.0000000000000001'), 9)
+    const finer = ['9.101', '9.0000000000000001']
+    const notPlain = ['9.1e0', '+9', '-9', ' 9', '9 ', '9 .10', '1,2', '$9', '9.', '.9', '0x9', '٩', '', 'Infinity']
+    const { planned, skipped } = plan(
+      ...['9.100', '9.10', '9', '12.5', ...finer, ...notPlain].map(price => ({ ...row, price })),
+      ...[['9'], null, true].map(price => ({ ...row, price })),
+    )
+
+    assert.deepEqual(planned.map(report => report.reported_price), [9.1, 9.1, 9, 12.5])
+    assert.deepEqual(skipped.map(entry => entry.reason), [
+      ...finer.map(() => 'price has more than two decimals'),
+      ...notPlain.map(() => 'price is not a plain amount such as 9.50'),
+      ...Array(3).fill('price is not a number'),
+    ])
+  })
+
   it('reports the other reasons a row cannot be imported', () => {
     const { planned, skipped } = plan(
       { ...row, pub_slug: ' ' }, { ...row, source_url: '' }, { ...row, evidence_text: null }, { ...row, price: 45 }, { ...row, price: 'n/a' },

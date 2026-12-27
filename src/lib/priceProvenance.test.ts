@@ -139,6 +139,20 @@ describe('price provenance helpers', () => {
       assert.equal(reportCheckedAt(value, now), null, String(value))
     }
   })
+
+  it('reads four-digit years from the first moment of year 1, as the database does', () => {
+    const now = new Date('2026-12-27T04:00:00.000Z')
+
+    for (const value of ['0001-01-01T00:00:00+00:00', '0001-01-01T00:00:00.000001+00:00', '0001-01-01T08:00:00+08:00']) {
+      assert.equal(reportCheckedAt(value, now), value)
+    }
+    for (const value of [
+      '0001-12-31T23:59:59.999999+00:00 BC', '0044-03-15T12:00:00+00:00 BC',
+      '0000-12-31T23:59:59.999999+00:00', '0000-01-01T00:00:00Z', '0000-12-31T23:00:00-08:00', '0001-01-01T07:59:59+08:00',
+    ]) {
+      assert.equal(reportCheckedAt(value, now), null, value)
+    }
+  })
 })
 
 describe('priceReportCheckedAt', () => {

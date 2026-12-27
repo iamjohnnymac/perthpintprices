@@ -51,21 +51,15 @@ export type PriceReportValues =
   }
   | { path: 'happy_hour'; happy_hour_price: number }
 
-/**
- * What the admin saw of the report itself. Sent back with an approval, so a
- * report edited after the page loaded is not approved on the strength of the
- * older version.
- */
-export interface PriceReportPreview {
-  price: number | null
-  beer_type: string | null
-  report_type: string | null
-  price_source: PriceSource
-  price_confidence: PriceConfidence
-  checked_at: string | null
-  evidence_text: string | null
-  source_url: string | null
-}
+// Every column of a report that an approval rests on. The queue hands these to the
+// admin page untouched and the page sends them back, so review_price_report() can
+// tell whether the report it has locked is still the one the admin read.
+const REPORT_KEYS = [
+  'pub_slug', 'report_type', 'submission_source', 'reported_price', 'beer_type',
+  'evidence_text', 'source_url', 'notes', 'observed_at', 'created_at',
+] as const
+
+export type LoadedPriceReport = Record<(typeof REPORT_KEYS)[number], unknown>
 
 const IDENTITY_KEYS = ['id', 'slug', 'name', 'suburb'] as const
 
@@ -125,24 +119,18 @@ export function priceReportValues(report: Record<string, any>, now: Date): Price
   }
 }
 
-export function priceReportPreview(report: Record<string, any>, now: Date): PriceReportPreview {
-  return {
-    price: report.reported_price ?? null,
-    beer_type: report.beer_type || null,
-    report_type: report.report_type ?? null,
-    price_source: priceReportSource(report),
-    price_confidence: priceReportConfidence(report),
-    checked_at: priceReportCheckedAt(report, now),
-    evidence_text: report.evidence_text || null,
-    source_url: report.source_url || null,
-  }
+/** The stored values as they are: nothing trimmed, defaulted or worked out. */
+export function toLoadedReport(report: Record<string, any>): LoadedPriceReport {
+  return Object.fromEntries(REPORT_KEYS.map(key => [key, report[key]])) as LoadedPriceReport
 }
 
-/** Whether the report still reads as it did to the admin. Null when they did not say. */
-export function isSamePreview(shown: unknown, current: PriceReportPreview): boolean | null {
-  const keys = Object.keys(current) as Array<keyof PriceReportPreview>
-  const seen = pickAll(shown, keys)
-  return seen && keys.every(key => seen[key] === current[key])
+/** The report an approval says the admin read, or null when a key is missing. */
+export function readExpectedReport(value: unknown): LoadedPriceReport | null {
+  return pickAll(value, REPORT_KEYS) as LoadedPriceReport | null
+}
+
+export function isSameReport(a: LoadedPriceReport, b: LoadedPriceReport): boolean {
+  return REPORT_KEYS.every(key => a[key] === b[key])
 }
 
 /**

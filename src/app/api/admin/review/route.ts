@@ -21,8 +21,9 @@ export async function handleAdminReview(request: NextRequest, deps: AdminReviewD
   const expireTag = deps.revalidateTag ?? revalidateTag
   const expirePath = deps.revalidatePath ?? revalidatePath
 
-  const body = await request.json()
-  const { type, id, action, target_slug, place_id, expected_identity, expected_before, expected_report } = body
+  // A body that is not a JSON object has no type, id or action either.
+  const body = await request.json().catch(() => null)
+  const { type, id, action, target_slug, place_id, expected_identity, expected_before, expected_report } = body ?? {}
 
   if (!type || !id || !action) {
     return NextResponse.json({ error: 'Missing type, id, or action' }, { status: 400 })

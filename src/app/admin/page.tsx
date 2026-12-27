@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import {
   DollarSign, Bell, ChartColumn, Activity, FileText, Heart,
   Beer, Sunset, Users, Trophy, MapPin, TriangleAlert, Shield,
@@ -12,7 +12,7 @@ import ApprovalPreview from './ApprovalPreview'
 
 import type { GooglePlaceMatch } from '@/lib/googlePlaces'
 import { reportSubmissionSourceLabel } from '@/lib/priceProvenance'
-import type { PriceReportKind, PriceReportPreview, PriceReportValues, PubState } from '@/lib/priceReportApproval'
+import type { LoadedPriceReport, PriceReportKind, PriceReportValues, PubState } from '@/lib/priceReportApproval'
 
 /* ================================================================
    TYPES
@@ -55,7 +55,7 @@ interface DashboardData {
       createdAt: string
       kind: PriceReportKind
       values: PriceReportValues | null
-      preview: PriceReportPreview
+      loaded: LoadedPriceReport
     }>
   }
   pubSubmissions: {
@@ -546,13 +546,21 @@ function PlaceMatchPicker({
   )
 }
 
-function ReportsTab({ data, password, onRefresh }: { data: DashboardData; password: string; onRefresh: () => Promise<void> }) {
+function ReportsTab({ data, password, listIsStale, onRefresh }: {
+  data: DashboardData
+  password: string
+  /** A decision was sent and the list could not be fetched again since. */
+  listIsStale: boolean
+  onRefresh: () => Promise<void>
+}) {
   const [actionLoading, setActionLoading] = useState<string | null>(null)
   const [actionMessage, setActionMessage] = useState<{ text: string; isError: boolean } | null>(null)
   const [showUnpriced, setShowUnpriced] = useState(false)
   const [pubOverrides, setPubOverrides] = useState<Record<string, string>>({})
   const [pubSearches, setPubSearches] = useState<Record<string, string>>({})
   const [selectedPlaces, setSelectedPlaces] = useState<Record<string, GooglePlaceMatch>>({})
+
+  const busy = actionLoading !== null || listIsStale
 
   const pubsList = data.pubsList || []
   const pubsBySlug = new Map(pubsList.map(p => [p.identity.slug, p]))
@@ -562,7 +570,7 @@ function ReportsTab({ data, password, onRefresh }: { data: DashboardData; passwo
     id: string | number,
     action: 'approve' | 'reject',
     target?: PubState,
-    preview?: PriceReportPreview,
+    loaded?: LoadedPriceReport,
   ) => {
     const key = `${type}-${id}-${action}`
     setActionLoading(key)
@@ -576,7 +584,8 @@ function ReportsTab({ data, password, onRefresh }: { data: DashboardData; passwo
         payload.expected_identity = target.identity
         payload.expected_before = target.fields
       }
-      if (type === 'price_report' && action === 'approve') payload.expected_report = preview
+      // The report exactly as this page loaded it, for the same reason.
+      if (type === 'price_report' && action === 'approve') payload.expected_report = loaded
       if (type === 'pub_submission' && action === 'approve' && selectedPlaces[String(id)]) {
         payload.place_id = selectedPlaces[String(id)].placeId
       }
@@ -600,13 +609,20 @@ function ReportsTab({ data, password, onRefresh }: { data: DashboardData; passwo
       setActionMessage({ text: 'No answer from the server. Check the status below before trying again.', isError: true })
     }
     // Also after a failure: someone else may have handled the report, or the pub
-    // may have changed. Buttons stay disabled until the list is current.
+    // may have changed. If this fails too, the list stays stale and the buttons
+    // stay disabled until a refresh succeeds.
     await onRefresh()
     setActionLoading(null)
   }
 
   return (
     <div className="space-y-8">
+      {listIsStale && (
+        <div role="alert" className="flex items-center gap-2 font-mono text-[0.7rem] font-bold border-2 rounded-card px-3 py-2 text-red bg-red-pale border-red">
+          <TriangleAlert size={14} className="shrink-0" />
+          The list could not be refreshed, so it may not show your last decision. Reload before deciding anything else.
+        </div>
+      )}
       {actionMessage && (
         <div role="alert" className={`flex items-center gap-2 font-mono text-[0.7rem] font-bold border-2 rounded-card px-3 py-2 ${actionMessage.isError ? 'text-red bg-red-pale border-red' : 'text-ink bg-amber-pale border-amber'}`}>
           <TriangleAlert size={14} className="shrink-0" />
@@ -743,8 +759,8 @@ function ReportsTab({ data, password, onRefresh }: { data: DashboardData; passwo
                     {isPending && (
                       <div className="grid grid-cols-2 gap-2 w-full sm:flex sm:items-center sm:w-auto shrink-0">
                         <button
-                          onClick={() => handleReview('price_report', r.id, 'approve', target, r.preview)}
-                          disabled={actionLoading !== null || (setsPrice && (!r.values || !target))}
+                          onClick={() => handleReview('price_report', r.id, 'approve', target, r.loaded)}
+                          disabled={busy || (setsPrice && (!r.values || !target))}
                           className="flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 bg-green text-white font-mono text-[0.65rem] font-bold uppercase tracking-[0.05em] border-3 border-ink rounded-card shadow-hard-sm hover:translate-x-[1px] hover:translate-y-[1px] hover:shadow-hard-hover disabled:opacity-50 transition-all"
                         >
                           {actionLoading === approveKey ? <LoaderCircle size={12} className="animate-spin" /> : <Check size={12} />}
@@ -752,7 +768,7 @@ function ReportsTab({ data, password, onRefresh }: { data: DashboardData; passwo
                         </button>
                         <button
                           onClick={() => handleReview('price_report', r.id, 'reject')}
-                          disabled={actionLoading !== null}
+                          disabled={busy}
                           className="flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 bg-red text-white font-mono text-[0.65rem] font-bold uppercase tracking-[0.05em] border-3 border-ink rounded-card shadow-hard-sm hover:translate-x-[1px] hover:translate-y-[1px] hover:shadow-hard-hover disabled:opacity-50 transition-all"
                         >
                           {actionLoading === rejectKey ? <LoaderCircle size={12} className="animate-spin" /> : <X size={12} />}
@@ -827,7 +843,7 @@ function ReportsTab({ data, password, onRefresh }: { data: DashboardData; passwo
                       <div className="grid grid-cols-2 gap-2 w-full sm:flex sm:items-center sm:w-auto shrink-0">
                         <button
                           onClick={() => handleReview('pub_submission', s.id, 'approve')}
-                          disabled={actionLoading !== null || !selectedPlaces[String(s.id)]}
+                          disabled={busy || !selectedPlaces[String(s.id)]}
                           title={!selectedPlaces[String(s.id)] ? 'Select the official Google listing first' : undefined}
                           className="flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 bg-green text-white font-mono text-[0.65rem] font-bold uppercase tracking-[0.05em] border-3 border-ink rounded-pill shadow-hard-sm hover:translate-x-[1px] hover:translate-y-[1px] hover:shadow-hard-hover disabled:opacity-50 transition-all"
                         >
@@ -836,7 +852,7 @@ function ReportsTab({ data, password, onRefresh }: { data: DashboardData; passwo
                         </button>
                         <button
                           onClick={() => handleReview('pub_submission', s.id, 'reject')}
-                          disabled={actionLoading !== null}
+                          disabled={busy}
                           className="flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 bg-red text-white font-mono text-[0.65rem] font-bold uppercase tracking-[0.05em] border-3 border-ink rounded-pill shadow-hard-sm hover:translate-x-[1px] hover:translate-y-[1px] hover:shadow-hard-hover disabled:opacity-50 transition-all"
                         >
                           {actionLoading === rejectKey ? <LoaderCircle size={12} className="animate-spin" /> : <X size={12} />}
@@ -969,24 +985,38 @@ export default function AdminDashboard() {
   const [loading, setLoading] = useState(false)
   const [activeTab, setActiveTab] = useState<TabId>('overview')
   const [error, setError] = useState<string | null>(null)
+  // Set when the fetch after a decision fails, cleared only by one that works.
+  // Kept here so switching tabs cannot forget it.
+  const [listIsStale, setListIsStale] = useState(false)
+  const latestFetch = useRef(0)
 
+  /** Whether the page now shows a list fetched by this call. */
   const fetchData = useCallback(async () => {
-    if (!password) return
+    if (!password) return false
+    // An answer asked for before a decision must not pass for the one after it.
+    const thisFetch = ++latestFetch.current
+    const isLatest = () => thisFetch === latestFetch.current
     setLoading(true)
     setError(null)
     try {
       const res = await fetch('/api/admin/stats', {
         headers: { Authorization: `Bearer ${password}` },
       })
-      if (res.ok) {
-        setData(await res.json())
-      } else {
-        setError('Failed to fetch data')
+      const fetched = res.ok ? await res.json() : null
+      if (!isLatest()) return false
+      setLoading(false)
+      if (fetched) {
+        setData(fetched)
+        setListIsStale(false)
+        return true
       }
+      setError('Failed to fetch data')
     } catch {
+      if (!isLatest()) return false
+      setLoading(false)
       setError('Connection error')
     }
-    setLoading(false)
+    return false
   }, [password])
 
   useEffect(() => {
@@ -1099,7 +1129,14 @@ export default function AdminDashboard() {
           <>
             {activeTab === 'overview' && <OverviewTab data={data} />}
             {activeTab === 'activity' && <ActivityTab data={data} />}
-            {activeTab === 'reports' && <ReportsTab data={data} password={password} onRefresh={fetchData} />}
+            {activeTab === 'reports' && (
+              <ReportsTab
+                data={data}
+                password={password}
+                listIsStale={listIsStale}
+                onRefresh={async () => { if (!(await fetchData())) setListIsStale(true) }}
+              />
+            )}
             {activeTab === 'andrew' && <AndrewTestCall password={password} />}
             {activeTab === 'health' && <HealthTab data={data} />}
           </>
