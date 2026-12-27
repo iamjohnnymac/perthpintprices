@@ -455,6 +455,34 @@ describe('approving a price report', () => {
     assert.deepEqual([tags, paths], [[], []])
   })
 
+  it('sends no values for a report it finds already handled, and answers with its real status', async () => {
+    const notPending = { error: 'This report is no longer pending. Reload to see its current status.' }
+    const alreadyApproved = { success: true, action: 'already_approved', pubId: 7, historyId: 41 }
+    const handled: Array<[Row, number, Row]> = [
+      [{ result: 'not_pending', status: 'rejected', report_id: REPORT_ID, pub_id: null, history_id: null }, 409, notPending],
+      [{ result: 'not_pending', status: 'verified', report_id: REPORT_ID, pub_id: 12, history_id: 40 }, 409, notPending],
+      [{ result: 'already_applied', status: 'verified', report_id: REPORT_ID, pub_id: 7, history_id: 41 }, 200, alreadyApproved],
+    ]
+    for (const [data, expectedStatus, expectedBody] of handled) {
+      for (const loaded of [regularReport, officialReport, happyHourReport, legacyReport]) {
+        // The notes were edited too, which gives the legacy report another source.
+        const client = reviewClient({ ...loaded, status: data.status, notes: 'Submitted via menu scan' }, { data })
+        const { status, body, tags, paths } = await review(client, {
+          ...shown, expected_values: priceReportValues(loaded, new Date()),
+        })
+
+        assert.deepEqual([status, body], [expectedStatus, expectedBody])
+        assert.equal(client.decisions.length, 1)
+        assert.equal(client.decisions[0].p_values, null)
+        // Everything else is still what the page sent.
+        assert.equal(client.decisions[0].p_pub_id, 7)
+        assert.deepEqual(client.decisions[0].p_expected_identity, identity)
+        assert.deepEqual(client.decisions[0].p_expected_report, loadedFrom(loaded))
+        assert.deepEqual([client.directWrites, tags, paths], [[], [], []])
+      }
+    }
+  })
+
   it('tells an unknown report, a handled report and an unknown pub apart', async () => {
     const unknown = await review(reviewClient(null), shown)
     assert.deepEqual([unknown.status, unknown.body.error], [404, 'Report not found'])

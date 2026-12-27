@@ -107,16 +107,20 @@ export async function reviewPriceReport(
     return { status: 400, body: { error: NO_EXPECTED_STATE } }
   }
 
+  // A report that was already handled gets its real status from the database, which
+  // needs no values for that. Without them nothing can be applied either, should
+  // the report be pending again by then: these would not be what the page showed.
+  const isPending = report.status === 'pending'
+  const values = isPending ? priceReportValues(report, nowDate) : null
   // Without a usable date, refuse rather than pass approval day off as the
-  // checked date. A report that was already handled gets its real status below.
-  const values = priceReportValues(report, nowDate)
-  if (!values && report.status === 'pending') {
+  // checked date.
+  if (isPending && !values) {
     return { status: 409, body: { error: NO_REPORT_DATE } }
   }
   // The source of an old report comes from its notes, which are not in
   // expected_report. The database only accepts the source and confidence that its
   // locked row supports, so these are what the page showed or nothing is saved.
-  if (values && report.status === 'pending' && !isSameValues(expected_values, values)) {
+  if (values && !isSameValues(expected_values, values)) {
     return { status: 409, body: { error: REPORT_CHANGED } }
   }
 
