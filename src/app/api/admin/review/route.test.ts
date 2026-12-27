@@ -39,6 +39,7 @@ function reviewClient(report: ReportRow, pubs: PubRow[], failing: FailingWrite[]
   const reportRow: ReportRow = { status: 'pending', ...report }
   const pubUpdates: Array<{ slug: unknown; payload: Record<string, unknown> }> = []
   const reportUpdates: Array<Record<string, unknown>> = []
+  const historyInserts: Array<Record<string, unknown>> = []
   const failingWrites = failing as string[]
   const fail = (write: string) => failingWrites.includes(write)
     ? { message: `simulated ${write} failure` }
@@ -62,7 +63,10 @@ function reviewClient(report: ReportRow, pubs: PubRow[], failing: FailingWrite[]
         columns = selected
         return builder
       },
-      insert: async () => ({ data: null, error: fail(`${table}.insert`) }),
+      insert: async (row: Record<string, unknown>) => {
+        if (table === 'price_history') historyInserts.push(row)
+        return { data: null, error: fail(`${table}.insert`) }
+      },
       update(payload: Record<string, unknown>) {
         updatePayload = payload
         if (table === 'price_reports') reportUpdates.push(payload)
@@ -94,6 +98,7 @@ function reviewClient(report: ReportRow, pubs: PubRow[], failing: FailingWrite[]
   return {
     pubUpdates,
     reportUpdates,
+    historyInserts,
     async rpc(name: string) {
       return name === 'reserve_admin_auth_attempt'
         ? { data: { allowed: true }, error: null }
@@ -122,7 +127,14 @@ async function reviewPrice(
     revalidateTag: tag => { tags.push(tag) },
     revalidatePath: path => { paths.push(path) },
   })
-  return { response, tags, paths, pubUpdates: client.pubUpdates, reportUpdates: client.reportUpdates }
+  return {
+    response,
+    tags,
+    paths,
+    pubUpdates: client.pubUpdates,
+    reportUpdates: client.reportUpdates,
+    historyInserts: client.historyInserts,
+  }
 }
 
 const haynes = { slug: 'haynes-bar-and-grill', suburb: 'Armadale' }
@@ -202,6 +214,101 @@ describe('admin price report cache invalidation', () => {
     const missingPub = await reviewPrice(regularReport, [], { action: 'approve' })
     assert.equal(missingPub.response.status, 404)
     assert.deepEqual([missingPub.tags, missingPub.paths], [[], []])
+  })
+})
+
+describe('admin price report checked date', () => {
+  const REPORTED = '2026-12-13T03:20:00.000Z'
+  const approvedAfter = Date.parse('2026-12-20T00:00:00.000Z')
+
+  it('stamps the day the report arrived, not the day it was approved', async () => {
+    const { response, pubUpdates, historyInserts, reportUpdates } = await reviewPrice(
+      { ...regularReport, created_at: REPORTED },
+      [haynes],
+      { action: 'approve' },
+    )
+    const payload = pubUpdates[0].payload
+
+    assert.equal(response.status, 200)
+    assert.equal(payload.last_verified, REPORTED)
+    assert.equal(payload.price_verified_at, REPORTED)
+    assert.equal(historyInserts[0].verified_at, REPORTED)
+    // When the row changed and when the admin reviewed it are still approval time.
+    assert.ok(Date.parse(String(payload.last_updated)) > approvedAfter)
+    assert.equal(historyInserts[0].changed_at, payload.last_updated)
+    assert.equal(reportUpdates.at(-1)?.verified_at, payload.last_updated)
+  })
+
+  it('uses the date the reporter saw the price when it is earlier than the report', async () => {
+    const seen = '2026-12-11T09:00:00.000Z'
+    const { pubUpdates, historyInserts } = await reviewPrice(
+      { ...regularReport, created_at: REPORTED, observed_at: seen },
+      [haynes],
+      { action: 'approve' },
+    )
+
+    assert.equal(pubUpdates[0].payload.last_verified, seen)
+    assert.equal(pubUpdates[0].payload.price_verified_at, seen)
+    assert.equal(historyInserts[0].verified_at, seen)
+  })
+
+  it('does not accept a seen date later than the report or later than now', async () => {
+    const afterReport = await reviewPrice(
+      { ...regularReport, created_at: REPORTED, observed_at: '2026-12-14T00:00:00.000Z' },
+      [haynes],
+      { action: 'approve' },
+    )
+    assert.equal(afterReport.pubUpdates[0].payload.last_verified, REPORTED)
+
+    const future = await reviewPrice(
+      { ...regularReport, observed_at: '2999-01-01T00:00:00.000Z' },
+      [haynes],
+      { action: 'approve' },
+    )
+    assert.equal(future.pubUpdates[0].payload.last_verified, future.pubUpdates[0].payload.last_updated)
+  })
+
+  it('falls back to the approval time when the report carries no usable date', async () => {
+    const { pubUpdates, historyInserts } = await reviewPrice(
+      { ...regularReport, created_at: 'not-a-date', observed_at: '' },
+      [haynes],
+      { action: 'approve' },
+    )
+    const payload = pubUpdates[0].payload
+
+    assert.equal(payload.last_verified, payload.last_updated)
+    assert.equal(payload.price_verified_at, payload.last_updated)
+    assert.equal(historyInserts[0].verified_at, payload.last_updated)
+  })
+
+  it('shows a community report as a dated local report at medium confidence', async () => {
+    const { pubUpdates, historyInserts } = await reviewPrice(
+      { ...regularReport, submission_source: 'tier_c_report_hero', created_at: REPORTED },
+      [haynes],
+      { action: 'approve' },
+    )
+    const payload = pubUpdates[0].payload
+
+    assert.equal(payload.price, 9)
+    assert.equal(payload.beer_type, 'House Lager')
+    assert.equal(payload.price_source, 'crowdsourced')
+    assert.equal(payload.price_confidence, 'medium')
+    // Still switched on for display: false would show the pub as TBC.
+    assert.equal(payload.price_verified, true)
+    assert.equal(historyInserts[0].source, 'crowdsourced')
+    assert.equal(historyInserts[0].confidence, 'medium')
+  })
+
+  it('leaves the checked date alone for a happy-hour price', async () => {
+    const { pubUpdates, historyInserts } = await reviewPrice(
+      { ...regularReport, report_type: 'happy_hour_report', created_at: REPORTED },
+      [haynes],
+      { action: 'approve' },
+    )
+
+    assert.equal('last_verified' in pubUpdates[0].payload, false)
+    assert.equal('price_verified_at' in pubUpdates[0].payload, false)
+    assert.equal(historyInserts.length, 0)
   })
 })
 

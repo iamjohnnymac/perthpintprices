@@ -5,6 +5,25 @@ import { toSuburbSlug } from '@/lib/urls'
 // update here asks for the row back and checks that it got one.
 const NOT_PENDING = 'This report is no longer pending. Reload to see its current status.'
 
+function validTime(value: unknown): number | null {
+  if (typeof value !== 'string' && !(value instanceof Date)) return null
+  const time = new Date(value).getTime()
+  return Number.isFinite(time) ? time : null
+}
+
+// The checked date a visitor sees is when the price was seen, not when an admin
+// approved the report. observed_at is the reporter's own claim, so it cannot be
+// later than the report's arrival, and nothing can be later than now.
+export function reportEvidenceDate(
+  report: { observed_at?: unknown; created_at?: unknown },
+  nowDate: Date,
+): string {
+  const now = nowDate.getTime()
+  const created = validTime(report.created_at)
+  const seen = validTime(report.observed_at) ?? created ?? now
+  return new Date(Math.min(seen, created ?? now, now)).toISOString()
+}
+
 interface ReviewPriceReportArgs {
   id: string | number
   action: string
@@ -93,6 +112,7 @@ export async function reviewPriceReport(
   const priceSource = priceReportSource(report)
   const priceConfidence = priceReportConfidence(report)
   const isHappyHour = report.report_type === 'happy_hour_report'
+  const checkedAt = reportEvidenceDate(report, nowDate)
   const updatePayload: Record<string, unknown> = {
     last_updated: now,
   }
@@ -101,9 +121,12 @@ export async function reviewPriceReport(
     updatePayload.happy_hour_price = report.reported_price
   } else {
     updatePayload.price = report.reported_price
+    // price_verified is the switch that shows a price on the site (false reads
+    // as TBC). How far the price can be trusted is price_source and
+    // price_confidence, written below.
     updatePayload.price_verified = true
-    updatePayload.last_verified = now
-    updatePayload.price_verified_at = now
+    updatePayload.last_verified = checkedAt
+    updatePayload.price_verified_at = checkedAt
     updatePayload.price_source = priceSource
     updatePayload.price_confidence = priceConfidence
     if (report.beer_type) {
@@ -147,7 +170,7 @@ export async function reviewPriceReport(
         change_type: 'update',
         source: priceSource,
         changed_at: now,
-        verified_at: now,
+        verified_at: checkedAt,
         confidence: priceConfidence,
       })
       if (historyErr) followUpErrors.push('price history was not recorded: ' + historyErr.message)
