@@ -16,11 +16,17 @@
 -- The link lives on price_reports, which has no public SELECT policy, and not on
 -- price_history, which anyone can read.
 --
--- src/lib/priceProvenance.ts stays the one place that derives source, confidence
--- and checked date. The function only refuses values the locked report cannot
--- support.
+-- src/lib/priceProvenance.ts derives the source, confidence and checked date the
+-- admin is shown. The function works out the same three from the locked report and
+-- refuses anything else, so the two must change together; the database proof in
+-- supabase/tests compares them.
 --
--- Reversible:
+-- Reversible as schema only. Dropping the link columns destroys the only exact
+-- record of which report wrote which price_history row, and of the pub before it.
+-- Export every populated row first:
+--   select id, applied_pub_id, applied_history_id, applied_before
+--     from public.price_reports where applied_pub_id is not null;
+-- Then:
 --   drop function public.review_price_report(uuid, text, bigint, jsonb, jsonb, jsonb);
 --   drop policy "Review links are written by the server only" on public.price_reports;
 --   alter table public.price_reports drop column applied_before,
@@ -55,8 +61,9 @@ create policy "Review links are written by the server only" on public.price_repo
 --                      Regular price: price, price_verified, price_source,
 --                      price_confidence, last_verified, price_verified_at,
 --                      beer_type, last_updated, updated_at.
---                      Happy hour: happy_hour_price, last_updated.
+--                      Happy hour: happy_hour_price, last_updated, updated_at.
 -- p_values:            what to write. Every key is required.
+--                      No object may carry a key that is not listed for it.
 --                      Regular price: {path: "regular", price, price_source,
 --                      price_confidence, checked_at, beer_type}; a null
 --                      beer_type leaves the pub's beer alone.
@@ -82,6 +89,7 @@ set timezone = 'UTC'
 as $$
 declare
   c_identity_keys constant text[] := array['id', 'slug', 'name', 'suburb'];
+  c_text constant text := '[^\u0009-\u000D\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]';
   v_report public.price_reports%rowtype;
   v_pub public.pubs%rowtype;
   v_expected public.pubs%rowtype;
@@ -89,8 +97,11 @@ declare
   v_field_keys text[];
   v_value_keys text[];
   v_missing text[];
+  v_unexpected text[];
   v_price numeric;
+  v_submitted_as text;
   v_source text;
+  v_confidence text;
   v_checked_at timestamptz;
   v_now timestamptz;
   v_found_identity jsonb;
@@ -137,7 +148,9 @@ begin
   end if;
   v_happy_hour := v_report.report_type = 'happy_hour_report';
   if v_happy_hour then
-    v_field_keys := array['happy_hour_price', 'last_updated'];
+    -- updated_at is what tells two decisions on one day apart: the price may be
+    -- the same, and last_updated is only a date.
+    v_field_keys := array['happy_hour_price', 'last_updated', 'updated_at'];
     v_value_keys := array['path', 'happy_hour_price'];
   else
     v_field_keys := array[
@@ -172,6 +185,20 @@ begin
     raise exception 'missing keys: %', array_to_string(v_missing, ', ') using errcode = '22023';
   end if;
 
+  -- The identity and before-state are merged below, so a key in the wrong object
+  -- could replace the one that was meant to be compared.
+  select array_agg(extra.label order by extra.label) into v_unexpected
+  from (
+    select 'identity.' || key as label from jsonb_object_keys(p_expected_identity) as key where key <> all (c_identity_keys)
+    union all
+    select 'before.' || key from jsonb_object_keys(p_expected_before) as key where key <> all (v_field_keys)
+    union all
+    select 'values.' || key from jsonb_object_keys(p_values) as key where key <> all (v_value_keys)
+  ) as extra;
+  if v_unexpected is not null then
+    raise exception 'unexpected keys: %', array_to_string(v_unexpected, ', ') using errcode = '22023';
+  end if;
+
   v_price := (case when v_happy_hour then p_values->>'happy_hour_price' else p_values->>'price' end)::numeric;
   if v_price is null or scale(trim_scale(v_price)) > 2 or v_price is distinct from v_report.reported_price then
     raise exception 'the price must be exactly the reported price, to the cent' using errcode = '22023';
@@ -186,28 +213,48 @@ begin
   v_now := clock_timestamp();
 
   if not v_happy_hour then
-    v_source := p_values->>'price_source';
-    if v_source is null or p_values->>'price_confidence' is null then
-      raise exception 'a price needs a source and a confidence' using errcode = '22023';
-    end if;
-    if (v_source = 'official_menu') <> (coalesce(v_report.submission_source, '') = 'official_menu') then
+    -- The one source and confidence this report supports, as
+    -- src/lib/priceProvenance.ts derives them. Reports from before
+    -- submission_source existed say what they were in their notes.
+    v_submitted_as := coalesce(
+      v_report.submission_source,
+      case when strpos(lower(v_report.notes), 'menu scan') > 0 then 'menu_scan' else 'manual' end
+    );
+    v_source := case
+      when v_submitted_as in ('official_menu', 'venue_submission', 'menu_scan') then v_submitted_as
+      else 'crowdsourced'
+    end;
+    -- c_text finds a character that JavaScript's trim() would keep.
+    v_confidence := case
+      when v_submitted_as = 'official_menu' and v_report.evidence_text ~ c_text and v_report.source_url ~ c_text then 'high'
+      when v_submitted_as = 'menu_scan' then 'low'
+      when v_submitted_as = 'community_bounty' and v_report.evidence_text ~ c_text then 'medium'
+      when v_submitted_as = 'community_bounty' then 'low'
+      else 'medium'
+    end;
+    if p_values->>'price_source' is distinct from v_source then
       raise exception 'the source does not match the report' using errcode = '22023';
+    end if;
+    if p_values->>'price_confidence' is distinct from v_confidence then
+      raise exception 'the confidence does not match the report' using errcode = '22023';
     end if;
     if nullif(p_values->>'beer_type', '') is distinct from nullif(v_report.beer_type, '') then
       raise exception 'the beer does not match the report' using errcode = '22023';
     end if;
 
-    v_checked_at := (p_values->>'checked_at')::timestamptz;
-    if v_checked_at is null
-      or v_report.created_at is null
-      or not isfinite(v_checked_at)
+    -- The one checked date this report supports: when an official menu was read, if
+    -- that is recorded and no later than the report's arrival, otherwise the arrival.
+    v_checked_at := case
+      when v_report.submission_source = 'official_menu'
+        and isfinite(v_report.observed_at)
+        and v_report.observed_at <= v_report.created_at
+      then v_report.observed_at
+      else v_report.created_at
+    end;
+    if v_report.created_at is null
       or not isfinite(v_report.created_at)
       or v_report.created_at > v_now
-      or v_checked_at > v_report.created_at
-      or not (
-        v_checked_at = v_report.created_at
-        or (v_report.submission_source = 'official_menu' and v_checked_at is not distinct from v_report.observed_at)
-      )
+      or (p_values->>'checked_at')::timestamptz is distinct from v_checked_at
     then
       raise exception 'the checked date is not one this report supports' using errcode = '22023';
     end if;
@@ -234,7 +281,7 @@ begin
 
   if v_happy_hour then
     update public.pubs
-    set happy_hour_price = v_price, last_updated = v_now
+    set happy_hour_price = v_price, last_updated = v_now, updated_at = v_now
     where id = v_pub.id;
   else
     update public.pubs
@@ -242,7 +289,7 @@ begin
         -- The switch that shows a price on the site; trust is source and confidence.
         price_verified = true,
         price_source = v_source,
-        price_confidence = p_values->>'price_confidence',
+        price_confidence = v_confidence,
         last_verified = v_checked_at,
         price_verified_at = v_checked_at,
         beer_type = coalesce(nullif(v_report.beer_type, ''), beer_type),
@@ -251,7 +298,7 @@ begin
     where id = v_pub.id;
 
     insert into public.price_history (pub_id, price, change_type, source, changed_at, verified_at, confidence)
-    values (v_pub.id, v_price, 'update', v_source, v_now, v_checked_at, p_values->>'price_confidence')
+    values (v_pub.id, v_price, 'update', v_source, v_now, v_checked_at, v_confidence)
     returning id into v_history_id;
   end if;
 

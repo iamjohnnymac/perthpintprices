@@ -3,6 +3,9 @@
  *
  *   node --test --test-reporter=spec supabase/tests/price-report-review.db.test.mjs
  *
+ * Node must be able to import TypeScript (22.18 or later), because the parity
+ * cases compare the function with src/lib/priceProvenance.ts itself.
+ *
  * Needs Docker and the postgres:16-alpine image. Starts its own container with no
  * published port, applies baseline.sql and then every migration in order, and
  * removes the container and its volume afterwards. It takes no connection string,
@@ -15,6 +18,9 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { readdirSync, readFileSync } from 'node:fs'
 import { after, before, beforeEach, describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import {
+  priceReportCheckedAt, priceReportConfidence, priceReportSource, REPORT_SUBMISSION_SOURCES,
+} from '../../src/lib/priceProvenance.ts'
 
 const IMAGE = 'postgres:16-alpine'
 const CONTAINER = `ppp-dev91-dbtest-${process.pid}`
@@ -35,7 +41,7 @@ const PSQL = ['psql', '-X', '-q', '-A', '-t', '-U', 'postgres', '-d', 'postgres'
 
 function sql(text) {
   try {
-    return execFileSync('docker', ['exec', '-i', CONTAINER, ...PSQL], { input: text, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim()
+    return execFileSync('docker', ['exec', '-i', CONTAINER, ...PSQL], { input: text, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }).trim()
   } catch (error) {
     throw new Error(String(error.stderr || error.message).trim(), { cause: error })
   }
@@ -98,7 +104,7 @@ const waitUntilBlocked = name => waitFor(
 
 const IDENTITY = ['id', 'slug', 'name', 'suburb']
 const REGULAR_FIELDS = ['price', 'price_verified', 'price_source', 'price_confidence', 'last_verified', 'price_verified_at', 'beer_type', 'last_updated', 'updated_at']
-const HAPPY_HOUR_FIELDS = ['happy_hour_price', 'last_updated']
+const HAPPY_HOUR_FIELDS = ['happy_hour_price', 'last_updated', 'updated_at']
 const pick = (row, keys) => Object.fromEntries(keys.map(key => [key, row[key]]))
 const without = (object, key) => Object.fromEntries(Object.entries(object).filter(([name]) => name !== key))
 
@@ -175,6 +181,26 @@ function assertConflict(args, label) {
   assert.equal(result.result, 'conflict', label)
   assert.equal(after, before, `${label}: something was written`)
   return result.found
+}
+
+/**
+ * The answer to approving reports onto pub 1 with many different values, one per
+ * line of `cases` (a query giving report_id and values). Each call is undone, so
+ * all of them start from the same state. "applied", or the error it raised.
+ */
+function outcomes(cases) {
+  const target = pub(1)
+  return JSON.parse(sql(`
+    create function pg_temp.outcome(report_id uuid, new_values jsonb) returns text language plpgsql as $$
+    begin
+      raise exception using errcode = 'UNDO1', message =
+        public.review_price_report(report_id, 'approve', 1, ${literal(pick(target, IDENTITY))}, ${literal(pick(target, REGULAR_FIELDS))}, new_values)->>'result';
+    exception when others then
+      return case when sqlstate = 'UNDO1' then sqlerrm else sqlstate || ' ' || sqlerrm end;
+    end $$;
+    select json_agg(json_build_object('report_id', report_id, 'values', "values", 'outcome', pg_temp.outcome(report_id, "values")))
+    from (${cases}) as cases;
+  `))
 }
 
 /* ---------- fixtures ---------- */
@@ -464,7 +490,37 @@ describe('concurrent sessions', () => {
     assert.equal(report(REPORT.secondRegular).status, 'pending')
     assert.equal(history().length, 1)
   })
+
+  it('D5 two happy-hour reports for one pub on one day: the second conflicts', async () => {
+    for (const firstPrice of [7, 8]) {
+      const [firstArgs, secondArgs] = twoHappyHoursToday(firstPrice)
+      const [first, second] = await race(approveSql(firstArgs), approveSql(secondArgs))
+      assertSecondHappyHourRefused(first, second, firstPrice)
+      seed()
+    }
+  })
 })
+
+/**
+ * Two happy-hour approvals from one look at a pub whose last_updated is already
+ * today. With 8 the first writes the price that was there, so neither the price
+ * nor the date moves.
+ */
+function twoHappyHoursToday(firstPrice) {
+  sql(`
+    update public.pubs set last_updated = now() at time zone 'UTC' where id = 1;
+    update public.price_reports set reported_price = ${firstPrice} where id = '${REPORT.happyHour}';
+    update public.price_reports set report_type = 'happy_hour_report', reported_price = 6 where id = '${REPORT.secondRegular}';
+  `)
+  return [approval(REPORT.happyHour, 1), approval(REPORT.secondRegular, 1)]
+}
+
+function assertSecondHappyHourRefused(first, second, firstPrice) {
+  assert.deepEqual([first.result, second.result], ['applied', 'conflict'], `first price ${firstPrice}`)
+  assert.equal(second.found.fields.happy_hour_price, firstPrice)
+  assert.equal(pub(1).happy_hour_price, firstPrice)
+  assert.equal(report(REPORT.secondRegular).status, 'pending')
+}
 
 describe('forced failures', () => {
   for (const [label, table, event] of [
@@ -557,6 +613,28 @@ describe('guards', () => {
     }
   })
 
+  it('D8 refuses a key in the wrong object, so nothing can stand in for the before-state', () => {
+    const args = approval(REPORT.regular, 1)
+    // The stale beer is what the admin saw; the true one hides in the identity.
+    assertRefused(
+      { ...args, fields: { ...args.fields, beer_type: 'Older Lager' }, identity: { ...args.identity, beer_type: 'Old Lager' } },
+      /unexpected keys: identity\.beer_type/, 'true beer in the identity',
+    )
+    for (const [part, label, keys] of [
+      ['identity', 'identity', [...REGULAR_FIELDS, 'happy_hour_price', 'extra']],
+      ['fields', 'before', [...IDENTITY, 'happy_hour_price', 'extra']],
+      ['values', 'values', ['happy_hour_price', 'last_verified', 'extra']],
+    ]) {
+      for (const key of keys) {
+        assertRefused({ ...args, [part]: { ...args[part], [key]: null } }, new RegExp(`unexpected keys: ${label}\\.${key}`), `${label}.${key}`)
+      }
+    }
+    const happyHour = approval(REPORT.happyHour, 1)
+    for (const [part, label, key] of [['identity', 'identity', 'happy_hour_price'], ['fields', 'before', 'price'], ['values', 'values', 'price']]) {
+      assertRefused({ ...happyHour, [part]: { ...happyHour[part], [key]: 8 } }, new RegExp(`unexpected keys: ${label}\\.${key}`), `happy hour ${label}.${key}`)
+    }
+  })
+
   it('D11 publishes the observation time of an official menu', () => {
     const result = approve(approval(REPORT.official, 1))
 
@@ -579,7 +657,11 @@ describe('guards', () => {
         refuse(reportId, checked_at)
       }
     }
-    // Only an official menu may use the observation time.
+    // Only an official menu may use the observation time, and it must.
+    refuse(REPORT.regular, OBSERVED)
+    refuse(REPORT.official, ARRIVED)
+    // A report that does not say where it came from is not an official menu.
+    sql(`update public.price_reports set submission_source = null where id = '${REPORT.regular}';`)
     refuse(REPORT.regular, OBSERVED)
     // An observation later than the report's arrival is never usable, even when it matches.
     sql(`update public.price_reports set observed_at = created_at + interval '1 microsecond' where id = '${REPORT.official}';`)
@@ -594,6 +676,90 @@ describe('guards', () => {
         assertRefused(approval(reportId, 1), /checked date/, `${created} ${reportId}`)
       }
     }
+  })
+
+  it('D11 accepts exactly the date the admin page derives, for every source', () => {
+    sql(`
+      truncate public.price_reports cascade;
+      insert into public.price_reports (pub_slug, reported_price, submission_source, evidence_text, source_url, created_at, observed_at)
+      select 'haynes-bar', 12, source, 'Swan 12', 'https://example.test/menu', '${ARRIVED}', observed::timestamptz
+      from unnest(array[${REPORT_SUBMISSION_SOURCES.map(literal)}, null]) as source,
+        unnest(array[null, '-infinity', 'infinity', '${OBSERVED}', '2026-12-13T03:20:00.123455Z', '${ARRIVED}', '2026-12-13T03:20:00.123457Z']) as observed;
+    `)
+    const reports = rows('select * from public.price_reports').filter(row => !['aggregator_lead', 'stale_flag'].includes(row.submission_source))
+    assert.equal(reports.length, 7 * 7)
+    const derived = new Map(reports.map(row => [row.id, priceReportCheckedAt(row, new Date())]))
+    assert.deepEqual(new Set(derived.values()), new Set([ARRIVED, OBSERVED, '2026-12-13T03:20:00.123455+00:00']))
+
+    // Each report is offered its own two dates and some that belong to no report.
+    const offers = reports.flatMap(row => [...new Set([row.created_at, row.observed_at, OBSERVED, 'infinity', null])].map(checked_at => ({
+      report_id: row.id,
+      values: {
+        path: 'regular', price: 12, beer_type: null, checked_at,
+        price_source: priceReportSource(row), price_confidence: priceReportConfidence(row),
+      },
+    })))
+    const answers = outcomes(`select * from json_to_recordset(${literal(offers)}) as offer(report_id uuid, "values" jsonb)`)
+    assert.equal(answers.length, offers.length)
+    for (const { report_id, values, outcome } of answers) {
+      const expected = values.checked_at === derived.get(report_id)
+        ? 'applied'
+        : '22023 the checked date is not one this report supports'
+      assert.equal(outcome, expected, JSON.stringify([reports.find(row => row.id === report_id), values]))
+    }
+    assert.equal(answers.filter(answer => answer.outcome === 'applied').length, reports.length)
+  })
+
+  it('accepts exactly the source and confidence the admin page derives, for every kind of report', () => {
+    const [{ definition }] = rows(`
+      select pg_get_constraintdef(oid) as definition from pg_constraint where conname = 'price_reports_submission_source_check'
+    `)
+    const allowed = [...definition.matchAll(/'([a-z_]+)'/g)].map(match => match[1])
+    assert.deepEqual([...allowed].sort(), [...REPORT_SUBMISSION_SOURCES].sort())
+
+    // Notes only matter to a report without a stored source. The blank text is
+    // blank to JavaScript's trim(), which counts more characters than SQL's.
+    const text = `unnest(array[null, '', E' \\t\\n\\u00a0\\u2003\\ufeff', 'x'])`
+    sql(`
+      truncate public.price_reports cascade;
+      insert into public.price_reports (pub_slug, reported_price, submission_source, notes, evidence_text, source_url, created_at)
+      select 'haynes-bar', 12, source, notes, evidence, url, '${ARRIVED}'
+      from unnest(array[${allowed.map(literal)}, null]) as source,
+        unnest(array[null, 'Sent by a local', 'Submitted via Menu Scan', '[source:tier-c-report-hero] hello', '[source:tier_c_report_hero]']) as notes,
+        ${text} as evidence, ${text} as url;
+    `)
+    const reports = rows('select * from public.price_reports')
+    assert.equal(reports.length, 9 * 5 * 4 * 4)
+
+    // Every source with every confidence, including ones no report may claim.
+    const answers = outcomes(`
+      select r.id as report_id, jsonb_build_object('path', 'regular', 'price', 12, 'beer_type', null,
+        'checked_at', r.created_at, 'price_source', source, 'price_confidence', confidence) as "values"
+      from public.price_reports r,
+        unnest(array['andrew', 'crowdsourced', 'menu_scan', 'official_menu', 'venue_submission', 'aggregator_lead', 'stale_flag', 'manual', null]) as source,
+        unnest(array['high', 'medium', 'low', null]) as confidence
+    `)
+    assert.equal(answers.length, reports.length * 9 * 4)
+    const byId = new Map(reports.map(row => [row.id, row]))
+    const accepted = new Map()
+    for (const { report_id, values, outcome } of answers) {
+      const row = byId.get(report_id)
+      const label = () => JSON.stringify([row, values])
+      if (['aggregator_lead', 'stale_flag'].includes(row.submission_source)) {
+        assert.equal(outcome, '22023 this kind of report cannot set a price', label())
+        continue
+      }
+      const rightSource = values.price_source === priceReportSource(row)
+      const rightConfidence = values.price_confidence === priceReportConfidence(row)
+      if (rightSource && rightConfidence) {
+        assert.equal(outcome, 'applied', label())
+        accepted.set(report_id, `${row.submission_source}: ${values.price_source} ${values.price_confidence}`)
+      } else {
+        assert.equal(outcome, `22023 the ${rightSource ? 'confidence' : 'source'} does not match the report`, label())
+      }
+    }
+    assert.equal(accepted.size, 7 * 5 * 4 * 4)
+    console.log(`accepted: ${[...new Set(accepted.values())].sort().join(', ')}`)
   })
 
   it('D13 refuses any price that is not the reported price to the cent', () => {
@@ -622,6 +788,8 @@ describe('guards', () => {
     assertRefused(approval(REPORT.happyHour, 1, { values: { path: 'regular' } }), /path does not match/, 'regular path')
     assertRefused(approval(REPORT.regular, 1, { values: { price_source: 'official_menu' } }), /source does not match/, 'official source')
     assertRefused(approval(REPORT.official, 1, { values: { price_source: 'crowdsourced' } }), /source does not match/, 'official report, other source')
+    assertRefused(approval(REPORT.regular, 1, { values: { price_source: 'andrew', price_confidence: 'high' } }), /source does not match/, 'manual report as a phone call')
+    assertRefused(approval(REPORT.regular, 1, { values: { price_confidence: 'high' } }), /confidence does not match/, 'manual report as high')
     assertRefused(approval(REPORT.regular, 1, { values: { beer_type: 'Something Else' } }), /beer does not match/, 'beer')
     for (const change of [`submission_source = 'aggregator_lead'`, `submission_source = 'stale_flag'`, `report_type = 'outdated_flag'`]) {
       sql(`update public.price_reports set ${change} where id = '${REPORT.regular}';`)
@@ -725,7 +893,9 @@ describe('D15 happy hour', () => {
       pub_slug: 'haynes-bar', pub_suburb: 'Armadale', checked_at: null,
     })
     const stored = report(REPORT.happyHour)
-    assert.deepEqual(pub(1), { ...pubBefore, happy_hour_price: 7, last_updated: stored.verified_at.slice(0, 10) })
+    assert.deepEqual(pub(1), {
+      ...pubBefore, happy_hour_price: 7, last_updated: stored.verified_at.slice(0, 10), updated_at: stored.verified_at,
+    })
     assert.deepEqual(history(), [])
     assert.deepEqual(pick(stored, ['status', 'applied_pub_id', 'applied_history_id', 'applied_before']), {
       status: 'verified',
@@ -733,19 +903,34 @@ describe('D15 happy hour', () => {
       applied_history_id: null,
       applied_before: {
         identity: { id: 1, slug: 'haynes-bar', name: 'Haynes Bar', suburb: 'Armadale' },
-        fields: { happy_hour_price: 8, last_updated: '2026-06-03' },
+        fields: { happy_hour_price: 8, last_updated: '2026-06-03', updated_at: '2026-06-03T00:00:00.5+00:00' },
       },
     })
     assert.equal(JSON.stringify([pub(2), pub(3)]), others)
     assert.equal(approve(args).result, 'already_applied')
   })
 
+  it('two reports from one look at the pub: the second conflicts, even when the first changed no price', () => {
+    for (const firstPrice of [7, 8]) {
+      const [firstArgs, secondArgs] = twoHappyHoursToday(firstPrice)
+      assertSecondHappyHourRefused(approve(firstArgs), approve(secondArgs), firstPrice)
+      // Looked at again, the second report can be approved.
+      assert.equal(approve(approval(REPORT.secondRegular, 1)).result, 'applied')
+      seed()
+    }
+  })
+
   it('has the same guards', () => {
-    for (const change of [{ identity: { name: 'Other' } }, { fields: { happy_hour_price: null } }, { fields: { happy_hour_price: 8.004 } }]) {
+    for (const change of [
+      { identity: { name: 'Other' } }, { fields: { happy_hour_price: null } }, { fields: { happy_hour_price: 8.004 } },
+      { fields: { last_updated: '2026-06-04' } }, { fields: { updated_at: '2026-06-03T00:00:00Z' } }, { fields: { updated_at: null } },
+    ]) {
       assertConflict(approval(REPORT.happyHour, 1, change), JSON.stringify(change))
     }
     const args = approval(REPORT.happyHour, 1)
-    assertRefused({ ...args, fields: without(args.fields, 'happy_hour_price') }, /missing keys: before\.happy_hour_price/, 'missing key')
+    for (const key of HAPPY_HOUR_FIELDS) {
+      assertRefused({ ...args, fields: without(args.fields, key) }, new RegExp(`missing keys: before\\.${key}`), key)
+    }
     assertRefused(approval(REPORT.happyHour, 1, { values: { happy_hour_price: 7.001 } }), /exactly the reported price/, 'three decimals')
   })
 

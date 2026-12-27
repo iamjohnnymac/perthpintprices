@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { NextRequest } from 'next/server'
-import { toPubState } from '@/lib/priceReportApproval'
+import { priceReportPreview, toPubState } from '@/lib/priceReportApproval'
 import { handleAdminStats } from '../stats/route'
 import { handleAdminReview } from './route'
 
@@ -73,6 +73,9 @@ const staleFlag = { ...regularReport, report_type: 'outdated_flag', submission_s
 const { identity, fields } = toPubState(haynes)
 const shown = { action: 'approve', expected_identity: identity, expected_before: fields }
 
+/** The report as the queue would have shown it, unless the test says otherwise. */
+const previewOf = (report: Row | null) => priceReportPreview(report ?? regularReport, new Date())
+
 const APPLIED = {
   result: 'applied',
   report_id: REPORT_ID,
@@ -96,6 +99,7 @@ function reviewClient(report: Row | null, answer: Partial<RpcAnswer> = {}, optio
   afterRead?: Row
 } = {}) {
   const stored = report && { ...report }
+  const preview = previewOf(report)
   const decisions: Row[] = []
   const directWrites: Array<{ table: string; payload: Row }> = []
 
@@ -136,6 +140,7 @@ function reviewClient(report: Row | null, answer: Partial<RpcAnswer> = {}, optio
 
   return {
     stored,
+    preview,
     decisions,
     directWrites,
     async rpc(name: string, args: Row) {
@@ -163,7 +168,7 @@ async function review(
   const response = await handleAdminReview(new NextRequest('http://localhost/api/admin/review', {
     method: 'POST',
     headers: { authorization: 'Bearer correct-password', 'x-forwarded-for': '192.0.2.4' },
-    body: JSON.stringify({ type: 'price_report', id: REPORT_ID, ...body }),
+    body: JSON.stringify({ type: 'price_report', id: REPORT_ID, expected_report: client.preview, ...body }),
   }), {
     getServiceClient: () => client as never,
     revalidateTag: refresh(tags),
@@ -223,7 +228,7 @@ describe('approving a price report', () => {
 
     assert.equal(status, 200)
     assert.equal(body.historyId, null)
-    assert.deepEqual(client.decisions[0].p_expected_before, { happy_hour_price: 8, last_updated: '2026-06-03' })
+    assert.deepEqual(client.decisions[0].p_expected_before, { happy_hour_price: 8, last_updated: '2026-06-03', updated_at: null })
     assert.deepEqual(client.decisions[0].p_values, { path: 'happy_hour', happy_hour_price: 7 })
   })
 
@@ -257,6 +262,57 @@ describe('approving a price report', () => {
       assert.match(result.body.error, /did not say which pub and price/)
       assert.deepEqual([client.decisions, client.directWrites, result.tags], [[], [], []])
     }
+  })
+
+  it('refuses a report that changed between the queue load and the approval', async () => {
+    const changes: Array<[Row, Row]> = [
+      [regularReport, { reported_price: 9.5 }],
+      [regularReport, { beer_type: 'Swan Draught' }],
+      [regularReport, { beer_type: null }],
+      [regularReport, { report_type: 'happy_hour_report' }],
+      // Would otherwise be marked reviewed, with no price saved.
+      [regularReport, { report_type: 'outdated_flag' }],
+      [regularReport, { submission_source: 'stale_flag' }],
+      [regularReport, { submission_source: 'venue_submission' }],
+      [regularReport, { submission_source: null, notes: 'Submitted via menu scan' }],
+      [regularReport, { created_at: '2026-12-13T03:20:00.123457+00:00' }],
+      [officialReport, { evidence_text: null }],
+      [officialReport, { source_url: '' }],
+      [officialReport, { observed_at: '2026-12-11T09:30:00.654322+00:00' }],
+      [officialReport, { observed_at: null }],
+      [happyHourReport, { reported_price: 6 }],
+      [happyHourReport, { beer_type: 'Swan Draught' }],
+      [staleFlag, { report_type: 'price_report', submission_source: 'manual', reported_price: 9 }],
+    ]
+    for (const [loaded, change] of changes) {
+      const client = reviewClient({ ...loaded, ...change }, { data: APPLIED })
+      const { status, body, tags } = await review(client, { ...shown, expected_report: previewOf(loaded) })
+
+      const label = JSON.stringify(change)
+      assert.equal(status, 409, label)
+      assert.match(body.error, /This report changed since the page loaded, so nothing was saved\. Reload/, label)
+      assert.deepEqual([client.decisions, client.directWrites, tags], [[], [], []], label)
+    }
+  })
+
+  it('refuses an approval that does not say what the report looked like', async () => {
+    for (const report of [regularReport, happyHourReport, staleFlag]) {
+      const preview = previewOf(report)
+      for (const expected_report of [undefined, null, {}, 'yes', ...Object.keys(preview).map(key => without(preview, key))]) {
+        const client = reviewClient(report, { data: APPLIED })
+        const { status, body } = await review(client, { ...shown, expected_report })
+        assert.equal(status, 400, JSON.stringify(expected_report))
+        assert.match(body.error, /did not say what the report looked like/)
+        assert.deepEqual([client.decisions, client.directWrites], [[], []])
+      }
+    }
+  })
+
+  it('gives a handled report its real status, whatever the page showed', async () => {
+    const client = reviewClient({ ...regularReport, status: 'rejected', reported_price: 10 }, { data: { result: 'not_pending', status: 'rejected' } })
+    const { status, body } = await review(client, { ...shown, expected_report: previewOf(regularReport) })
+    assert.equal(status, 409)
+    assert.match(body.error, /no longer pending/)
   })
 
   it('returns what the database found when the pub has changed', async () => {
@@ -387,7 +443,10 @@ describe('the checked date of an approved price', () => {
       // Send back exactly what the queue showed, as the admin page does.
       const client = reviewClient(report, { data: APPLIED })
       const { status } = await review(client, {
-        action: 'approve', expected_identity: target.identity, expected_before: target.fields,
+        action: 'approve',
+        expected_identity: target.identity,
+        expected_before: target.fields,
+        expected_report: queue.priceReports.recent[0].preview,
       })
 
       assert.equal(status, 200)

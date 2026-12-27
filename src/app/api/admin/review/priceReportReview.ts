@@ -1,4 +1,4 @@
-import { priceReportKind, priceReportValues, readExpectedState } from '@/lib/priceReportApproval'
+import { isSamePreview, priceReportKind, priceReportPreview, priceReportValues, readExpectedState } from '@/lib/priceReportApproval'
 import { toSuburbSlug } from '@/lib/urls'
 
 // Supabase reports an update that matched no row as a success, so the stale-flag
@@ -11,6 +11,10 @@ const NO_REPORT_DATE = 'This report has no usable date, so its price cannot be g
 
 const NO_EXPECTED_STATE = 'This approval did not say which pub and price it was looking at. Reload and try again.'
 
+const NO_EXPECTED_REPORT = 'This approval did not say what the report looked like. Reload and try again.'
+
+const REPORT_CHANGED = 'This report changed since the page loaded, so nothing was saved. Reload and check it again.'
+
 const CONFLICT = 'This pub has changed since the page loaded, so nothing was saved. Check its current details, then approve again.'
 
 interface ReviewPriceReportArgs {
@@ -21,11 +25,13 @@ interface ReviewPriceReportArgs {
   expected_identity?: unknown
   /** The columns this approval overwrites, as the admin saw them. */
   expected_before?: unknown
+  /** The report as the admin saw it: priceReportPreview() from the queue. */
+  expected_report?: unknown
 }
 
 export async function reviewPriceReport(
   supabase: any,
-  { id, action, target_slug, expected_identity, expected_before }: ReviewPriceReportArgs,
+  { id, action, target_slug, expected_identity, expected_before, expected_report }: ReviewPriceReportArgs,
   nowDate = new Date(),
 ) {
   if (action === 'reject') {
@@ -47,6 +53,17 @@ export async function reviewPriceReport(
   }
   if (!report) {
     return { status: 404, body: { error: NOT_FOUND } }
+  }
+
+  const sameReport = isSamePreview(expected_report, priceReportPreview(report, nowDate))
+  if (sameReport === null) {
+    return { status: 400, body: { error: NO_EXPECTED_REPORT } }
+  }
+  // Only a pending report can still be applied. One that was already handled gets
+  // its real status below. A change after this read is caught by the database,
+  // which checks these values against the report it has locked.
+  if (!sameReport && report.status === 'pending') {
+    return { status: 409, body: { error: REPORT_CHANGED } }
   }
 
   const kind = priceReportKind(report)

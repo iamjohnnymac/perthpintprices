@@ -51,6 +51,20 @@ export type PriceReportValues =
   }
   | { path: 'happy_hour'; happy_hour_price: number }
 
+/**
+ * What the admin saw of the report itself. Sent back with an approval, so a
+ * report edited after the page loaded is not approved on the strength of the
+ * older version.
+ */
+export interface PriceReportPreview {
+  price: number | null
+  beer_type: string | null
+  report_type: string | null
+  price_source: PriceSource
+  price_confidence: PriceConfidence
+  checked_at: string | null
+}
+
 const IDENTITY_KEYS = ['id', 'slug', 'name', 'suburb'] as const
 
 // The before-state each kind of approval must match, as review_price_report()
@@ -60,7 +74,7 @@ const OVERWRITTEN_FIELDS = {
     'price', 'price_verified', 'price_source', 'price_confidence', 'last_verified',
     'price_verified_at', 'beer_type', 'last_updated', 'updated_at',
   ],
-  happy_hour: ['happy_hour_price', 'last_updated'],
+  happy_hour: ['happy_hour_price', 'last_updated', 'updated_at'],
 } as const satisfies Record<PriceReportValues['path'], ReadonlyArray<keyof PubPriceFields>>
 
 export const PUB_STATE_COLUMNS = [...IDENTITY_KEYS, ...OVERWRITTEN_FIELDS.regular, 'happy_hour_price'] as const
@@ -107,6 +121,24 @@ export function priceReportValues(report: Record<string, any>, now: Date): Price
     checked_at: checkedAt,
     beer_type: report.beer_type || null,
   }
+}
+
+export function priceReportPreview(report: Record<string, any>, now: Date): PriceReportPreview {
+  return {
+    price: report.reported_price ?? null,
+    beer_type: report.beer_type || null,
+    report_type: report.report_type ?? null,
+    price_source: priceReportSource(report),
+    price_confidence: priceReportConfidence(report),
+    checked_at: priceReportCheckedAt(report, now),
+  }
+}
+
+/** Whether the report still reads as it did to the admin. Null when they did not say. */
+export function isSamePreview(shown: unknown, current: PriceReportPreview): boolean | null {
+  const keys = Object.keys(current) as Array<keyof PriceReportPreview>
+  const seen = pickAll(shown, keys)
+  return seen && keys.every(key => seen[key] === current[key])
 }
 
 /**

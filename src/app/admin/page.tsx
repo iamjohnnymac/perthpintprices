@@ -12,7 +12,7 @@ import ApprovalPreview from './ApprovalPreview'
 
 import type { GooglePlaceMatch } from '@/lib/googlePlaces'
 import { reportSubmissionSourceLabel } from '@/lib/priceProvenance'
-import type { PriceReportKind, PriceReportValues, PubState } from '@/lib/priceReportApproval'
+import type { PriceReportKind, PriceReportPreview, PriceReportValues, PubState } from '@/lib/priceReportApproval'
 
 /* ================================================================
    TYPES
@@ -55,6 +55,7 @@ interface DashboardData {
       createdAt: string
       kind: PriceReportKind
       values: PriceReportValues | null
+      preview: PriceReportPreview
     }>
   }
   pubSubmissions: {
@@ -561,6 +562,7 @@ function ReportsTab({ data, password, onRefresh }: { data: DashboardData; passwo
     id: string | number,
     action: 'approve' | 'reject',
     target?: PubState,
+    preview?: PriceReportPreview,
   ) => {
     const key = `${type}-${id}-${action}`
     setActionLoading(key)
@@ -574,6 +576,7 @@ function ReportsTab({ data, password, onRefresh }: { data: DashboardData; passwo
         payload.expected_identity = target.identity
         payload.expected_before = target.fields
       }
+      if (type === 'price_report' && action === 'approve') payload.expected_report = preview
       if (type === 'pub_submission' && action === 'approve' && selectedPlaces[String(id)]) {
         payload.place_id = selectedPlaces[String(id)].placeId
       }
@@ -740,7 +743,7 @@ function ReportsTab({ data, password, onRefresh }: { data: DashboardData; passwo
                     {isPending && (
                       <div className="grid grid-cols-2 gap-2 w-full sm:flex sm:items-center sm:w-auto shrink-0">
                         <button
-                          onClick={() => handleReview('price_report', r.id, 'approve', target)}
+                          onClick={() => handleReview('price_report', r.id, 'approve', target, r.preview)}
                           disabled={actionLoading !== null || (setsPrice && (!r.values || !target))}
                           className="flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 bg-green text-white font-mono text-[0.65rem] font-bold uppercase tracking-[0.05em] border-3 border-ink rounded-card shadow-hard-sm hover:translate-x-[1px] hover:translate-y-[1px] hover:shadow-hard-hover disabled:opacity-50 transition-all"
                         >

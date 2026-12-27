@@ -56,6 +56,18 @@ describe('official menu import plan', () => {
     assert.ok(skipped.every(entry => /beer_type/.test(entry.reason)))
   })
 
+  it('skips and reports a price finer than a cent instead of rounding it', () => {
+    const finer = [9.104, '9.104', 9.999, 12.005, 9.1000001]
+    const { planned, skipped } = plan(
+      ...[9.1, '9.10', 9.95, 12, 29.99, '9.100'].map(price => ({ ...row, price })),
+      ...finer.map(price => ({ ...row, price })),
+    )
+
+    assert.deepEqual(planned.map(report => report.reported_price), [9.1, 9.1, 9.95, 12, 29.99, 9.1])
+    assert.deepEqual(skipped.map(entry => entry.price), finer)
+    assert.ok(skipped.every(entry => entry.reason === 'price has more than two decimals'))
+  })
+
   it('reports the other reasons a row cannot be imported', () => {
     const { planned, skipped } = plan(
       { ...row, pub_slug: ' ' }, { ...row, source_url: '' }, { ...row, evidence_text: null }, { ...row, price: 45 }, { ...row, price: 'n/a' },

@@ -37,6 +37,8 @@ function skipReason(row: Record<string, unknown>, now: Date): string | null {
 
   const price = Number(row.price)
   if (!Number.isFinite(price) || price < 3 || price > 30) return 'price is not between $3 and $30'
+  // The report column would round it, and publish a price the menu does not say.
+  if (Number(price.toFixed(2)) !== price) return 'price has more than two decimals'
 
   // The date the public page will show. The time of this run is not it.
   if (!reportCheckedAt(row.observed_at, now)) {
