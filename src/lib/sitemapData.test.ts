@@ -121,7 +121,7 @@ test('sitemap inventories contain no duplicate or private/redirect URLs', () => 
 
 test('a pub sitemap date follows a later approval, not only the checked date', () => {
   const pairs = toIndexablePubSlugPairs([
-    // Seen 6 July, approved 20 July at 3am UTC: the approval instant, to the second.
+    // Checked date 6 July, approved 20 July at 3am UTC: the approval instant, to the second.
     makeRow('approved-late', { last_verified: '2026-07-06T00:00:00.000Z', updated_at: '2026-07-20T03:00:00.000Z' }),
     makeRow('checked-after-insert', { last_verified: '2026-07-20T00:00:00.000Z', updated_at: '2026-04-19T00:00:00.000Z' }),
     makeRow('future-stamp', { last_verified: '2026-07-20T00:00:00.000Z', updated_at: '2099-01-01T00:00:00.000Z' }),

@@ -223,7 +223,7 @@ describe('admin price report checked date', () => {
   const REPORTED = '2026-12-13T03:20:00.000Z'
   const approvedAfter = Date.parse('2026-12-20T00:00:00.000Z')
 
-  it('stamps the day the report arrived, not the day it was approved', async () => {
+  it('stamps the recorded report date, not the day it was approved', async () => {
     const { response, pubUpdates, historyInserts, reportUpdates } = await reviewPrice(
       { ...regularReport, created_at: REPORTED },
       [haynes],
@@ -278,8 +278,45 @@ describe('admin price report checked date', () => {
     }
   })
 
+  it('keeps the recorded instant to the microsecond in all three evidence fields', async () => {
+    const created_at = '2026-12-13T16:01:00.123456+00:00'
+    const { response, pubUpdates, historyInserts } = await reviewPrice(
+      { ...regularReport, created_at },
+      [haynes],
+      { action: 'approve' },
+    )
+
+    assert.equal(response.status, 200)
+    assert.equal(pubUpdates[0].payload.last_verified, created_at)
+    assert.equal(pubUpdates[0].payload.price_verified_at, created_at)
+    assert.equal(historyInserts[0].verified_at, created_at)
+  })
+
+  it('treats a report dated one microsecond after the approval as the future', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-27T15:00:00.000Z') })
+
+    const atApproval = await reviewPrice(
+      { ...regularReport, created_at: '2026-12-27T15:00:00.000000+00:00' },
+      [haynes],
+      { action: 'approve' },
+    )
+    assert.equal(atApproval.response.status, 200)
+    assert.equal(atApproval.pubUpdates.length, 1)
+
+    const justAfter = await reviewPrice(
+      { ...regularReport, created_at: '2026-12-27T15:00:00.000001+00:00' },
+      [haynes],
+      { action: 'approve' },
+    )
+    assert.equal(justAfter.response.status, 409)
+    assert.deepEqual(
+      [justAfter.pubUpdates.length, justAfter.historyInserts.length, justAfter.reportUpdates.length, justAfter.tags, justAfter.paths],
+      [0, 0, 0, [], []],
+    )
+  })
+
   it('refuses a regular price whose report date is missing, unreadable or in the future, and writes nothing', async () => {
-    for (const created_at of [undefined, null, '', 'not-a-date', 'infinity', 20261213, '2999-01-01T00:00:00.000Z']) {
+    for (const created_at of [undefined, null, '', 'not-a-date', 'infinity', 20261213, '2026-12-13', '2026-02-30T00:00:00Z', '2999-01-01T00:00:00.000Z']) {
       const { response, pubUpdates, historyInserts, reportUpdates, tags, paths } = await reviewPrice(
         { ...regularReport, created_at },
         [haynes],

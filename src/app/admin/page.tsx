@@ -611,7 +611,9 @@ function ReportsTab({ data, password, onRefresh }: { data: DashboardData; passwo
             data.priceReports.recent.map((r, i) => {
               const isPending = r.status === 'pending'
               const approveKey = `price_report-${r.id}-approve`
-              const isRegularPrice = r.reportType !== 'outdated_flag' && r.reportType !== 'happy_hour_report' && r.submissionSource !== 'stale_flag'
+              // Stale flags and happy-hour prices carry no checked date; aggregator leads cannot be approved at all.
+              const isRegularPrice = r.reportType !== 'outdated_flag' && r.reportType !== 'happy_hour_report'
+                && r.submissionSource !== 'stale_flag' && r.submissionSource !== 'aggregator_lead'
               // The date an approved regular price will carry, shown so Approve accepts it knowingly.
               const checkedAt = reportCheckedAt(r.createdAt, new Date())
               const rejectKey = `price_report-${r.id}-reject`
