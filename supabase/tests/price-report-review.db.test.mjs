@@ -105,7 +105,7 @@ const waitUntilBlocked = name => waitFor(
 const IDENTITY = ['id', 'slug', 'name', 'suburb']
 const REGULAR_FIELDS = ['price', 'price_verified', 'price_source', 'price_confidence', 'last_verified', 'price_verified_at', 'beer_type', 'last_updated', 'updated_at']
 const HAPPY_HOUR_FIELDS = ['happy_hour_price', 'last_updated', 'updated_at']
-const REPORT_KEYS = ['pub_slug', 'report_type', 'submission_source', 'reported_price', 'beer_type', 'evidence_text', 'source_url', 'notes', 'observed_at', 'created_at']
+const REPORT_KEYS = ['pub_slug', 'report_type', 'submission_source', 'reported_price', 'beer_type', 'evidence_text', 'source_url', 'observed_at', 'created_at']
 const pick = (row, keys) => Object.fromEntries(keys.map(key => [key, row[key]]))
 const without = (object, key) => Object.fromEntries(Object.entries(object).filter(([name]) => name !== key))
 
@@ -452,6 +452,31 @@ describe('concurrent sessions', () => {
     }
   }
 
+  const publicState = () => [rows('select * from public.pubs order by id'), history()]
+
+  /**
+   * Sends an approval while another session holds an uncommitted edit of the same
+   * report, then commits the edit. `before` is the pubs and history from before
+   * either began, and `edited` the report exactly as the edit left it.
+   */
+  async function approveDuringEdit(args, change) {
+    const before = publicState()
+    const editor = new Session('ppp-editor')
+    const approver = new Session('ppp-approver')
+    try {
+      const edited = JSON.parse(await editor.run(
+        `begin; update public.price_reports r set ${change} where id = '${args.reportId}' returning to_json(r);`,
+      ))
+      await approver.run('set role service_role;')
+      const pending = approver.run(approveSql(args))
+      await waitUntilBlocked('ppp-approver')
+      await editor.run('commit;')
+      return { answer: await pending, before, edited }
+    } finally {
+      await Promise.all([editor.close(), approver.close()])
+    }
+  }
+
   // The app's own comparison cannot see this: the edit is not committed when the
   // approval is sent. None of these edits changes the price, beer, source,
   // confidence or checked date, so nothing else in the function would notice.
@@ -462,28 +487,45 @@ describe('concurrent sessions', () => {
     ['its arrival', REPORT.happyHour, `created_at = created_at - interval '1 microsecond'`],
   ]) {
     it(`refuses a report when someone else is changing ${label}`, async () => {
-      const args = approval(reportId, 1)
-      const editor = new Session('ppp-editor')
-      const approver = new Session('ppp-approver')
-      try {
-        await editor.run(`begin; update public.price_reports set ${change} where id = '${reportId}';`)
-        await approver.run('set role service_role;')
-        const pending = approver.run(approveSql(args))
-        await waitUntilBlocked('ppp-approver')
-        await editor.run('commit;')
-        // Only the edit may differ from here on.
-        const edited = everything()
-        assert.deepEqual(JSON.parse(await pending), { result: 'report_changed', report_id: reportId })
-        assert.equal(everything(), edited)
-      } finally {
-        await Promise.all([editor.close(), approver.close()])
-      }
-      assert.equal(report(reportId).status, 'pending')
-      assert.deepEqual(history(), [])
+      const { answer, before, edited } = await approveDuringEdit(approval(reportId, 1), change)
+      assert.deepEqual(JSON.parse(answer), { result: 'report_changed', report_id: reportId })
+      assert.deepEqual([publicState(), report(reportId)], [before, edited])
       // Loaded again, the edited report can be approved.
       assert.equal(approve(approval(reportId, 1)).result, 'applied')
     })
   }
+
+  // The page never shows the notes. They only matter to a report from before
+  // submission_source existed, whose source is worked out from them.
+  for (const source of [`'manual'`, 'null']) {
+    it(`intended: applies what the page showed when only the notes change under it and the source stays the same (submission_source ${source})`, async () => {
+      sql(`update public.price_reports set submission_source = ${source}, notes = 'Sent by a local' where id = '${REPORT.regular}';`)
+      const args = approval(REPORT.regular, 1)
+      const { answer } = await approveDuringEdit(args, `notes = 'Sent by another local'`)
+
+      const result = JSON.parse(answer)
+      assert.deepEqual([result.result, result.checked_at], ['applied', args.values.checked_at])
+      assert.deepEqual(pick(pub(1), ['price', 'price_source', 'price_confidence', 'last_verified', 'beer_type']), {
+        price: args.values.price,
+        price_source: args.values.price_source,
+        price_confidence: args.values.price_confidence,
+        last_verified: args.values.checked_at,
+        beer_type: args.values.beer_type,
+      })
+      assert.equal(history().length, 1)
+    })
+  }
+
+  it('refuses a report without a submission_source when an edit to its notes changes its source', async () => {
+    sql(`update public.price_reports set submission_source = null, notes = 'Sent by a local' where id = '${REPORT.regular}';`)
+    const args = approval(REPORT.regular, 1)
+    assert.equal(args.values.price_source, 'crowdsourced')
+    const { answer, before, edited } = await approveDuringEdit(args, `notes = 'Submitted via menu scan'`)
+
+    assert.match(answer, /22023: the source does not match the report/)
+    assert.deepEqual([publicState(), report(REPORT.regular)], [before, edited])
+    assert.equal(edited.status, 'pending')
+  })
 
   it('D3 two approvals of one report apply once', async () => {
     const args = approval(REPORT.regular, 1)
@@ -691,7 +733,7 @@ describe('guards', () => {
   })
 
   it('refuses when any part of the report differs from what the page loaded', () => {
-    sql(`update public.price_reports set notes = 'Pint, not schooner', evidence_text = '' where id = '${REPORT.official}';`)
+    sql(`update public.price_reports set evidence_text = '' where id = '${REPORT.official}';`)
     const later = '2026-12-11T09:30:00.654322+00:00'
     const wrong = {
       pub_slug: ['omalleys', 'Haynes-bar', null],
@@ -701,7 +743,6 @@ describe('guards', () => {
       beer_type: ['swan draught', 'Swan Draught ', '', null],
       evidence_text: ['Swan 12', ' ', null],
       source_url: ['https://example.test/menu/', '', null],
-      notes: ['Pint, not schooner ', '', null],
       observed_at: [later, null],
       created_at: [later, null],
     }
@@ -713,9 +754,9 @@ describe('guards', () => {
         assertReportChanged({ ...args, loaded: { ...args.loaded, [key]: value } }, `${key}=${JSON.stringify(value)}`)
       }
     }
-    // A value where the report has null. The page saw this one with no notes or link.
+    // A value where the report has null. The page saw this one with no beer or link.
     const plain = approval(REPORT.secondRegular, 1)
-    for (const [key, value] of [['beer_type', ''], ['evidence_text', ''], ['source_url', ''], ['notes', ''], ['observed_at', ARRIVED]]) {
+    for (const [key, value] of [['beer_type', ''], ['evidence_text', ''], ['source_url', ''], ['observed_at', ARRIVED]]) {
       assert.equal(plain.loaded[key], null, key)
       assertReportChanged({ ...plain, loaded: { ...plain.loaded, [key]: value } }, `${key} was null`)
     }
@@ -741,7 +782,7 @@ describe('guards', () => {
       for (const key of REPORT_KEYS) {
         assertRefused({ ...args, loaded: without(args.loaded, key) }, new RegExp(`missing keys: report\\.${key}`), key)
       }
-      for (const key of ['id', 'status', 'extra']) {
+      for (const key of ['id', 'status', 'notes', 'extra']) {
         assertRefused({ ...args, loaded: { ...args.loaded, [key]: null } }, new RegExp(`unexpected keys: report\\.${key}`), key)
       }
       for (const loaded of [null, [], '"text"']) {

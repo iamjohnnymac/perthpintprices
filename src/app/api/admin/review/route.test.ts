@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { NextRequest } from 'next/server'
-import { toLoadedReport, toPubState } from '@/lib/priceReportApproval'
+import { priceReportValues, toLoadedReport, toPubState } from '@/lib/priceReportApproval'
 import { handleAdminStats } from '../stats/route'
 import { handleAdminReview } from './route'
 
@@ -128,6 +128,7 @@ function reviewClient(report: Row | null, answer: Partial<RpcAnswer> = {}, optio
 } = {}) {
   const stored = report && { ...report }
   const loaded = loadedFrom(report)
+  const values = priceReportValues(report ?? regularReport, new Date())
   const decisions: Row[] = []
   const directWrites: Array<{ table: string; payload: Row }> = []
 
@@ -169,6 +170,7 @@ function reviewClient(report: Row | null, answer: Partial<RpcAnswer> = {}, optio
   return {
     stored,
     loaded,
+    values,
     decisions,
     directWrites,
     async rpc(name: string, args: Row) {
@@ -196,7 +198,7 @@ async function review(
   const response = await handleAdminReview(new NextRequest('http://localhost/api/admin/review', {
     method: 'POST',
     headers: { authorization: 'Bearer correct-password', 'x-forwarded-for': '192.0.2.4' },
-    body: JSON.stringify({ type: 'price_report', id: REPORT_ID, expected_report: client.loaded, ...body }),
+    body: JSON.stringify({ type: 'price_report', id: REPORT_ID, expected_report: client.loaded, expected_values: client.values, ...body }),
   }), {
     getServiceClient: () => client as never,
     revalidateTag: refresh(tags),
@@ -255,7 +257,6 @@ describe('approving a price report', () => {
         beer_type: 'House Lager',
         evidence_text: null,
         source_url: null,
-        notes: null,
         observed_at: null,
         created_at: ARRIVED,
       },
@@ -307,7 +308,6 @@ describe('approving a price report', () => {
   it('refuses a report that changed between the queue load and the approval', async () => {
     const changes: Array<[Row, Row]> = [
       [regularReport, { pub_slug: 'the-norfolk-hotel' }],
-      [regularReport, { notes: 'Half pint price' }],
       [regularReport, { reported_price: 9.5 }],
       [regularReport, { beer_type: 'Swan Draught' }],
       [regularReport, { beer_type: null }],
@@ -324,6 +324,7 @@ describe('approving a price report', () => {
       [officialReport, { source_url: 'https://example.test/another-menu' }],
       [officialReport, { evidence_text: 'House Lager pint 9 ' }],
       [officialReport, { evidence_text: null }],
+      [officialReport, { source_url: '' }],
       [regularReport, { evidence_text: '' }],
       [officialReport, { observed_at: '2026-12-11T09:30:00.654322+00:00' }],
       [officialReport, { observed_at: null }],
@@ -349,6 +350,56 @@ describe('approving a price report', () => {
         const client = reviewClient(report, { data: APPLIED })
         const { status, body } = await review(client, { ...shown, expected_report })
         assert.equal(status, 400, JSON.stringify(expected_report))
+        assert.match(body.error, /did not say what the report looked like/)
+        assert.deepEqual([client.decisions, client.directWrites], [[], []])
+      }
+    }
+  })
+
+  // The page is not sent the notes, so a report that differs only there is the
+  // same report, unless it is old enough for its source to come from them.
+  const legacyReport = { ...regularReport, submission_source: null, notes: 'Sent by a local' }
+
+  it('approves a report whose notes were edited, when the page would still show the same', async () => {
+    for (const loaded of [regularReport, legacyReport]) {
+      const client = reviewClient({ ...loaded, notes: 'Sent by another local' }, { data: APPLIED })
+      const { status } = await review(client, {
+        ...shown, expected_report: loadedFrom(loaded), expected_values: priceReportValues(loaded, new Date()),
+      })
+      assert.equal(status, 200)
+      assert.deepEqual(client.decisions[0].p_values, priceReportValues(loaded, new Date()))
+    }
+  })
+
+  it('refuses a report whose edited notes give it another source than the page showed', async () => {
+    const client = reviewClient({ ...legacyReport, notes: 'Submitted via menu scan' }, { data: APPLIED })
+    assert.deepEqual(client.loaded, loadedFrom(legacyReport))
+    const { status, body } = await review(client, { ...shown, expected_values: priceReportValues(legacyReport, new Date()) })
+
+    assert.equal(status, 409)
+    assert.match(body.error, /This report changed since the page loaded/)
+    assert.deepEqual([client.decisions, client.directWrites], [[], []])
+  })
+
+  it('refuses an approval that does not say what the page would have written', async () => {
+    for (const report of [regularReport, happyHourReport]) {
+      const values = priceReportValues(report, new Date())!
+      for (const expected_values of [undefined, null, {}, 'yes', ...Object.keys(values).map(key => without(values, key))]) {
+        const client = reviewClient(report, { data: APPLIED })
+        assert.equal((await review(client, { ...shown, expected_values })).status, 409, JSON.stringify(expected_values))
+        assert.deepEqual([client.decisions, client.directWrites], [[], []])
+      }
+    }
+  })
+
+  it('refuses a report read without its dates, which the page could not have been shown', async () => {
+    // PostgREST returns every column, null or not. JSON drops an undefined one, so
+    // the approval arrives without the key.
+    for (const column of ['observed_at', 'created_at']) {
+      for (const report of [regularReport, officialReport]) {
+        const client = reviewClient({ ...report, [column]: undefined }, { data: APPLIED })
+        const { status, body } = await review(client, shown)
+        assert.equal(status, 400, column)
         assert.match(body.error, /did not say what the report looked like/)
         assert.deepEqual([client.decisions, client.directWrites], [[], []])
       }
@@ -513,6 +564,7 @@ describe('the checked date of an approved price', () => {
         expected_identity: target.identity,
         expected_before: target.fields,
         expected_report: queue.priceReports.recent[0].loaded,
+        expected_values: queue.priceReports.recent[0].values,
       })
 
       assert.equal(status, 200)

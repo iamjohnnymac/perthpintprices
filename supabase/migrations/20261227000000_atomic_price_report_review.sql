@@ -71,14 +71,15 @@ create policy "Review links are written by the server only" on public.price_repo
 --                      Happy hour: {path: "happy_hour", happy_hour_price}.
 -- p_expected_report:   the report as the admin's page loaded it: pub_slug,
 --                      report_type, submission_source, reported_price, beer_type,
---                      evidence_text, source_url, notes, observed_at, created_at.
+--                      evidence_text, source_url, observed_at, created_at.
 --                      Send what was loaded, never a fresh read of the report:
 --                      the comparison is what notices an edit in between.
 --
 -- Returns jsonb with a "result" of applied, already_applied, rejected, conflict,
 -- report_changed, not_found, not_pending or pub_not_found. A malformed call, or a
--- value the report does not support, raises 22023 instead. Only applied and
--- rejected change anything.
+-- value the report does not support, raises 22023 instead, except that a value
+-- Postgres cannot cast to a number, a time or a column's type raises Postgres's
+-- own error for that. Only applied and rejected change anything.
 create or replace function public.review_price_report(
   p_report_id uuid,
   p_action text,
@@ -98,7 +99,7 @@ declare
   c_identity_keys constant text[] := array['id', 'slug', 'name', 'suburb'];
   c_report_keys constant text[] := array[
     'pub_slug', 'report_type', 'submission_source', 'reported_price', 'beer_type',
-    'evidence_text', 'source_url', 'notes', 'observed_at', 'created_at'
+    'evidence_text', 'source_url', 'observed_at', 'created_at'
   ];
   -- The first moment src/lib/priceProvenance.ts can read: years have four digits
   -- and there is no year 0. Also rules out '-infinity'.
@@ -183,8 +184,7 @@ begin
       'submission_source', v_report.submission_source,
       'beer_type', v_report.beer_type,
       'evidence_text', v_report.evidence_text,
-      'source_url', v_report.source_url,
-      'notes', v_report.notes
+      'source_url', v_report.source_url
     )
     or (p_expected_report->>'reported_price')::numeric is distinct from v_report.reported_price
     or (p_expected_report->>'observed_at')::timestamptz is distinct from v_report.observed_at

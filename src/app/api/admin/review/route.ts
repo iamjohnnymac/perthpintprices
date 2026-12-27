@@ -23,7 +23,7 @@ export async function handleAdminReview(request: NextRequest, deps: AdminReviewD
 
   // A body that is not a JSON object has no type, id or action either.
   const body = await request.json().catch(() => null)
-  const { type, id, action, target_slug, place_id, expected_identity, expected_before, expected_report } = body ?? {}
+  const { type, id, action, target_slug, place_id, expected_identity, expected_before, expected_report, expected_values } = body ?? {}
 
   if (!type || !id || !action) {
     return NextResponse.json({ error: 'Missing type, id, or action' }, { status: 400 })
@@ -32,7 +32,7 @@ export async function handleAdminReview(request: NextRequest, deps: AdminReviewD
   try {
     if (type === 'price_report') {
       const result = await reviewPriceReport(supabase, {
-        id, action, target_slug, expected_identity, expected_before, expected_report,
+        id, action, target_slug, expected_identity, expected_before, expected_report, expected_values,
       })
       if ('suburbSlug' in result.body) {
         // Only an applied approval carries a suburb slug: the pubs table changed.

@@ -45,3 +45,58 @@ describe('admin stats authentication', () => {
     assert.equal(response.headers.get('retry-after'), '900')
   })
 })
+
+describe('admin stats price-report queue', () => {
+  it('sends the nine report columns the page decides on, and never the notes', async () => {
+    process.env.ADMIN_PASSWORD = 'correct-password'
+    const report = {
+      id: '00000000-0000-4000-8000-000000000001',
+      pub_slug: 'haynes-bar-and-grill',
+      reported_price: 9,
+      beer_type: 'House Lager',
+      reporter_name: 'Local',
+      report_type: 'price_report',
+      submission_source: null,
+      source_url: null,
+      evidence_text: '',
+      notes: 'Submitted via menu scan. SENTINEL-7f3a',
+      observed_at: null,
+      created_at: '2026-12-13T03:20:00.123456+00:00',
+      status: 'pending',
+    }
+    const client = {
+      rpc: async () => ({ data: { allowed: true }, error: null }),
+      from(table: string) {
+        const answer = { data: table === 'price_reports' ? [report] : [], count: 1, error: null }
+        const builder: any = new Proxy({}, {
+          get: (_, key) => key === 'then'
+            ? (resolve: (value: unknown) => unknown) => Promise.resolve(answer).then(resolve)
+            : () => builder,
+        })
+        return builder
+      },
+    }
+
+    const response = await handleAdminStats(new NextRequest('http://localhost/api/admin/stats', {
+      headers: { authorization: 'Bearer correct-password', 'x-forwarded-for': '192.0.2.6' },
+    }), { getServiceClient: () => client as never })
+    const body = await response.text()
+
+    assert.equal(response.status, 200)
+    assert.doesNotMatch(body, /SENTINEL/)
+    const [row] = JSON.parse(body).priceReports.recent
+    assert.deepEqual(row.loaded, {
+      pub_slug: 'haynes-bar-and-grill',
+      report_type: 'price_report',
+      submission_source: null,
+      reported_price: 9,
+      beer_type: 'House Lager',
+      evidence_text: '',
+      source_url: null,
+      observed_at: null,
+      created_at: '2026-12-13T03:20:00.123456+00:00',
+    })
+    // The notes were read on the server: they are why this is a menu scan.
+    assert.equal(row.values.price_source, 'menu_scan')
+  })
+})

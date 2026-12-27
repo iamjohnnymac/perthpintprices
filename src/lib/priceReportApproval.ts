@@ -51,12 +51,14 @@ export type PriceReportValues =
   }
   | { path: 'happy_hour'; happy_hour_price: number }
 
-// Every column of a report that an approval rests on. The queue hands these to the
+// The columns of a report that the admin decides on. The queue hands these to the
 // admin page untouched and the page sends them back, so review_price_report() can
-// tell whether the report it has locked is still the one the admin read.
+// tell whether the report it has locked is still the one the admin read. The notes
+// are not among them: the page never shows them, only the source worked out from
+// them for an old report, and that is in the values.
 const REPORT_KEYS = [
   'pub_slug', 'report_type', 'submission_source', 'reported_price', 'beer_type',
-  'evidence_text', 'source_url', 'notes', 'observed_at', 'created_at',
+  'evidence_text', 'source_url', 'observed_at', 'created_at',
 ] as const
 
 export type LoadedPriceReport = Record<(typeof REPORT_KEYS)[number], unknown>
@@ -131,6 +133,13 @@ export function readExpectedReport(value: unknown): LoadedPriceReport | null {
 
 export function isSameReport(a: LoadedPriceReport, b: LoadedPriceReport): boolean {
   return REPORT_KEYS.every(key => a[key] === b[key])
+}
+
+/** Whether approving would write what the page said it would. */
+export function isSameValues(shown: unknown, current: PriceReportValues): boolean {
+  const keys = Object.keys(current)
+  const seen = pickAll(shown, keys)
+  return seen !== null && keys.every(key => seen[key] === current[key as keyof PriceReportValues])
 }
 
 /**

@@ -1,5 +1,5 @@
 import {
-  isSameReport, priceReportKind, priceReportValues, readExpectedReport, readExpectedState, toLoadedReport,
+  isSameReport, isSameValues, priceReportKind, priceReportValues, readExpectedReport, readExpectedState, toLoadedReport,
 } from '@/lib/priceReportApproval'
 import { toSuburbSlug } from '@/lib/urls'
 
@@ -29,11 +29,13 @@ interface ReviewPriceReportArgs {
   expected_before?: unknown
   /** The report as the admin's page loaded it: toLoadedReport() from the queue. */
   expected_report?: unknown
+  /** What the page said approving would write: priceReportValues() from the queue. */
+  expected_values?: unknown
 }
 
 export async function reviewPriceReport(
   supabase: any,
-  { id, action, target_slug, expected_identity, expected_before, expected_report }: ReviewPriceReportArgs,
+  { id, action, target_slug, expected_identity, expected_before, expected_report, expected_values }: ReviewPriceReportArgs,
   nowDate = new Date(),
 ) {
   if (action === 'reject') {
@@ -110,6 +112,12 @@ export async function reviewPriceReport(
   const values = priceReportValues(report, nowDate)
   if (!values && report.status === 'pending') {
     return { status: 409, body: { error: NO_REPORT_DATE } }
+  }
+  // The source of an old report comes from its notes, which are not in
+  // expected_report. The database only accepts the source and confidence that its
+  // locked row supports, so these are what the page showed or nothing is saved.
+  if (values && report.status === 'pending' && !isSameValues(expected_values, values)) {
+    return { status: 409, body: { error: REPORT_CHANGED } }
   }
 
   return decide(supabase, {

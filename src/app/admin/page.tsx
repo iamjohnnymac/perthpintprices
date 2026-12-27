@@ -546,15 +546,24 @@ function PlaceMatchPicker({
   )
 }
 
-function ReportsTab({ data, password, listIsStale, onRefresh }: {
+interface DecisionState {
+  /** The decision being made, from the click until the refresh after it has ended. */
+  actionLoading: string | null
+  setActionLoading: (key: string | null) => void
+  /** How the last decision went. */
+  actionMessage: { text: string; isError: boolean } | null
+  setActionMessage: (message: DecisionState['actionMessage']) => void
+  /** A decision was answered and the list has not been fetched again since. */
+  listIsStale: boolean
+}
+
+function ReportsTab({ data, password, decision, onRefresh }: {
   data: DashboardData
   password: string
-  /** A decision was sent and the list could not be fetched again since. */
-  listIsStale: boolean
+  decision: DecisionState
   onRefresh: () => Promise<void>
 }) {
-  const [actionLoading, setActionLoading] = useState<string | null>(null)
-  const [actionMessage, setActionMessage] = useState<{ text: string; isError: boolean } | null>(null)
+  const { actionLoading, setActionLoading, actionMessage, setActionMessage, listIsStale } = decision
   const [showUnpriced, setShowUnpriced] = useState(false)
   const [pubOverrides, setPubOverrides] = useState<Record<string, string>>({})
   const [pubSearches, setPubSearches] = useState<Record<string, string>>({})
@@ -570,7 +579,7 @@ function ReportsTab({ data, password, listIsStale, onRefresh }: {
     id: string | number,
     action: 'approve' | 'reject',
     target?: PubState,
-    loaded?: LoadedPriceReport,
+    report?: { loaded: LoadedPriceReport; values: PriceReportValues | null },
   ) => {
     const key = `${type}-${id}-${action}`
     setActionLoading(key)
@@ -584,8 +593,12 @@ function ReportsTab({ data, password, listIsStale, onRefresh }: {
         payload.expected_identity = target.identity
         payload.expected_before = target.fields
       }
-      // The report exactly as this page loaded it, for the same reason.
-      if (type === 'price_report' && action === 'approve') payload.expected_report = loaded
+      if (type === 'price_report' && action === 'approve') {
+        // The report exactly as this page loaded it, and what the page said
+        // approving would write, for the same reason.
+        payload.expected_report = report?.loaded
+        payload.expected_values = report?.values
+      }
       if (type === 'pub_submission' && action === 'approve' && selectedPlaces[String(id)]) {
         payload.place_id = selectedPlaces[String(id)].placeId
       }
@@ -617,7 +630,7 @@ function ReportsTab({ data, password, listIsStale, onRefresh }: {
 
   return (
     <div className="space-y-8">
-      {listIsStale && (
+      {listIsStale && actionLoading === null && (
         <div role="alert" className="flex items-center gap-2 font-mono text-[0.7rem] font-bold border-2 rounded-card px-3 py-2 text-red bg-red-pale border-red">
           <TriangleAlert size={14} className="shrink-0" />
           The list could not be refreshed, so it may not show your last decision. Reload before deciding anything else.
@@ -759,7 +772,7 @@ function ReportsTab({ data, password, listIsStale, onRefresh }: {
                     {isPending && (
                       <div className="grid grid-cols-2 gap-2 w-full sm:flex sm:items-center sm:w-auto shrink-0">
                         <button
-                          onClick={() => handleReview('price_report', r.id, 'approve', target, r.loaded)}
+                          onClick={() => handleReview('price_report', r.id, 'approve', target, r)}
                           disabled={busy || (setsPrice && (!r.values || !target))}
                           className="flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 bg-green text-white font-mono text-[0.65rem] font-bold uppercase tracking-[0.05em] border-3 border-ink rounded-card shadow-hard-sm hover:translate-x-[1px] hover:translate-y-[1px] hover:shadow-hard-hover disabled:opacity-50 transition-all"
                         >
@@ -985,14 +998,16 @@ export default function AdminDashboard() {
   const [loading, setLoading] = useState(false)
   const [activeTab, setActiveTab] = useState<TabId>('overview')
   const [error, setError] = useState<string | null>(null)
-  // Set when the fetch after a decision fails, cleared only by one that works.
-  // Kept here so switching tabs cannot forget it.
+  // Everything about the last decision is kept here, not in the Reports tab, so it
+  // outlives a switch to another tab. The list is stale from the answer to a
+  // decision until a fetch started after that answer works.
+  const [actionLoading, setActionLoading] = useState<string | null>(null)
+  const [actionMessage, setActionMessage] = useState<DecisionState['actionMessage']>(null)
   const [listIsStale, setListIsStale] = useState(false)
   const latestFetch = useRef(0)
 
-  /** Whether the page now shows a list fetched by this call. */
   const fetchData = useCallback(async () => {
-    if (!password) return false
+    if (!password) return
     // An answer asked for before a decision must not pass for the one after it.
     const thisFetch = ++latestFetch.current
     const isLatest = () => thisFetch === latestFetch.current
@@ -1003,20 +1018,18 @@ export default function AdminDashboard() {
         headers: { Authorization: `Bearer ${password}` },
       })
       const fetched = res.ok ? await res.json() : null
-      if (!isLatest()) return false
-      setLoading(false)
+      if (!isLatest()) return
       if (fetched) {
         setData(fetched)
         setListIsStale(false)
-        return true
+      } else {
+        setError('Failed to fetch data')
       }
-      setError('Failed to fetch data')
     } catch {
-      if (!isLatest()) return false
-      setLoading(false)
+      if (!isLatest()) return
       setError('Connection error')
     }
-    return false
+    setLoading(false)
   }, [password])
 
   useEffect(() => {
@@ -1133,8 +1146,11 @@ export default function AdminDashboard() {
               <ReportsTab
                 data={data}
                 password={password}
-                listIsStale={listIsStale}
-                onRefresh={async () => { if (!(await fetchData())) setListIsStale(true) }}
+                decision={{ actionLoading, setActionLoading, actionMessage, setActionMessage, listIsStale }}
+                onRefresh={() => {
+                  setListIsStale(true)
+                  return fetchData()
+                }}
               />
             )}
             {activeTab === 'andrew' && <AndrewTestCall password={password} />}

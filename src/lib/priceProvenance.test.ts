@@ -171,6 +171,8 @@ describe('priceReportCheckedAt', () => {
     const observed_at = '2026-12-11T09:30:00+00:00'
     assert.equal(priceReportCheckedAt({ submission_source: 'manual', created_at, observed_at }, now), created_at)
     assert.equal(priceReportCheckedAt({ created_at, observed_at, notes: 'official menu' }, now), created_at)
+    assert.equal(priceReportCheckedAt(official, now), created_at)
+    assert.equal(priceReportCheckedAt({ submission_source: 'official_menu', observed_at }, now), null)
     assert.equal(priceReportCheckedAt({ ...official, created_at: null, observed_at }, now), null)
     assert.equal(priceReportCheckedAt({ ...official, created_at: '2999-01-01T00:00:00Z', observed_at }, now), null)
   })
