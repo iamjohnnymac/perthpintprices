@@ -1,4 +1,5 @@
 import { Pub } from '@/types/pub'
+import { laterTimestamp } from './freshness'
 import { absolutePubUrl, absoluteSuburbUrl, BASE_URL, toSuburbSlug } from './urls'
 
 type JsonLdNode = Record<string, unknown>
@@ -186,7 +187,8 @@ export function buildPubJsonLd(pub: Pub, avgPrice: number): JsonLdNode {
   const webpageId = `${canonical}#webpage`
   const pubId = `${canonical}#pub`
   const breadcrumbId = `${canonical}#breadcrumb`
-  const dateModified = toIsoDate(pub.lastVerified)
+  // An approved report changes the page on approval day, not on the day the price was seen.
+  const dateModified = toIsoDate(laterTimestamp(pub.lastVerified, pub.lastUpdated))
   const priceRange = buildPriceRange(pub.regularPrice ?? pub.price, avgPrice)
   const happyHourSpec = buildHappyHourOpeningHours(pub)
   const openingHoursSpecification = [...buildRegularOpeningHours(pub), ...(happyHourSpec ? [happyHourSpec] : [])]

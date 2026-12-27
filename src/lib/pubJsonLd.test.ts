@@ -66,6 +66,14 @@ test('emits schema-valid priceRange bands, not pint-price sentences', () => {
   assert.doesNotMatch(JSON.stringify(fair), /per pint/)
 })
 
+test('dateModified follows a later approval, not only the day the price was seen', () => {
+  const approvedLate = buildPubJsonLd(makePub({ lastVerified: '2026-12-13T02:00:00.000Z', lastUpdated: '2026-12-27T01:00:00.000Z' }), 10)
+  const checkedLater = buildPubJsonLd(makePub({ lastVerified: '2026-12-27T01:00:00.000Z', lastUpdated: '2026-12-13T02:00:00.000Z' }), 10)
+
+  assert.equal((approvedLate['@graph'] as Record<string, unknown>[])[0].dateModified, '2026-12-27T01:00:00.000Z')
+  assert.equal((checkedLater['@graph'] as Record<string, unknown>[])[0].dateModified, '2026-12-27T01:00:00.000Z')
+})
+
 test('omits priceRange and dateModified when source data is missing', () => {
   const jsonLd = buildPubJsonLd(makePub({ regularPrice: null, price: null, lastVerified: null }), 10)
   const [webPage, barOrPub] = jsonLd['@graph'] as Record<string, unknown>[]

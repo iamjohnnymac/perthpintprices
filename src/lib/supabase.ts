@@ -8,6 +8,7 @@ import { normalizePriceConfidence } from '@/lib/priceProvenance'
 import { getPintPriceStats } from '@/lib/pintPriceStats'
 import { isCanonicalPubLinkEligible } from '@/lib/internalLinks'
 import { toSuburbSlug } from './urls'
+import { laterTimestamp } from './freshness'
 
 function titleCase(str: string): string {
   if (!str) return str
@@ -396,7 +397,9 @@ export function toIndexablePubSlugPairs(rows: PubSitemapRow[], now?: Date): Inde
       return {
         slug: row.slug,
         suburb: row.suburb,
-        lastModified: row.last_verified || row.updated_at || row.last_updated || null,
+        // Approving a report changes the page then (last_updated), which can be
+        // later than the day the price was seen (last_verified).
+        lastModified: laterTimestamp(row.last_verified || row.updated_at || row.last_updated, row.last_updated),
         dataScore: indexability.dataScore,
         indexabilityTier: indexability.tier,
         isIndexable: indexability.isIndexable,

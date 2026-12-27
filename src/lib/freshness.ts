@@ -90,3 +90,12 @@ export function formatVerifiedDate(lastVerified: string | null): string {
   if (daysAgo < 30) return `Checked ${Math.floor(daysAgo / 7)}w ago`
   return `Checked ${date.toLocaleDateString('en-AU', { day: 'numeric', month: 'short' })}`
 }
+
+/** The later of two timestamps. An absent or unreadable one is ignored. */
+export function laterTimestamp(a: string | null | undefined, b: string | null | undefined): string | null {
+  const timeA = a ? new Date(a).getTime() : NaN
+  const timeB = b ? new Date(b).getTime() : NaN
+  if (Number.isNaN(timeA)) return Number.isNaN(timeB) ? null : b!
+  if (Number.isNaN(timeB)) return a!
+  return timeB > timeA ? b! : a!
+}

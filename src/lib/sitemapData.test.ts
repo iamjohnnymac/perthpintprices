@@ -118,3 +118,17 @@ test('sitemap inventories contain no duplicate or private/redirect URLs', () => 
     'https://perthpintprices.com/sitemap-pubs.xml',
   ])
 })
+
+test('a pub sitemap date follows a later approval, not only the day the price was seen', () => {
+  const pairs = toIndexablePubSlugPairs([
+    makeRow('approved-late', { last_verified: '2026-07-06T00:00:00.000Z', last_updated: '2026-07-20T03:00:00.000Z' }),
+    makeRow('checked-after-update', { last_verified: '2026-07-20T00:00:00.000Z', last_updated: '2026-07-01T00:00:00.000Z' }),
+    makeRow('bad-update-stamp', { last_verified: '2026-07-20T00:00:00.000Z', last_updated: 'not-a-date' }),
+  ], NOW)
+
+  assert.deepEqual(Object.fromEntries(pairs.map(pair => [pair.slug, pair.lastModified])), {
+    'approved-late': '2026-07-20T03:00:00.000Z',
+    'checked-after-update': '2026-07-20T00:00:00.000Z',
+    'bad-update-stamp': '2026-07-20T00:00:00.000Z',
+  })
+})
