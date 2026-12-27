@@ -121,14 +121,25 @@ test('sitemap inventories contain no duplicate or private/redirect URLs', () => 
 
 test('a pub sitemap date follows a later approval, not only the day the price was seen', () => {
   const pairs = toIndexablePubSlugPairs([
-    makeRow('approved-late', { last_verified: '2026-07-06T00:00:00.000Z', last_updated: '2026-07-20T03:00:00.000Z' }),
-    makeRow('checked-after-update', { last_verified: '2026-07-20T00:00:00.000Z', last_updated: '2026-07-01T00:00:00.000Z' }),
-    makeRow('bad-update-stamp', { last_verified: '2026-07-20T00:00:00.000Z', last_updated: 'not-a-date' }),
+    // Seen 6 July, approved 20 July at 3am UTC: the approval instant, to the second.
+    makeRow('approved-late', { last_verified: '2026-07-06T00:00:00.000Z', updated_at: '2026-07-20T03:00:00.000Z' }),
+    makeRow('checked-after-insert', { last_verified: '2026-07-20T00:00:00.000Z', updated_at: '2026-04-19T00:00:00.000Z' }),
+    makeRow('future-stamp', { last_verified: '2026-07-20T00:00:00.000Z', updated_at: '2099-01-01T00:00:00.000Z' }),
+    makeRow('future-date-only', { last_verified: '2026-07-20T00:00:00.000Z', last_updated: '2099-01-01' }),
+    makeRow('bad-stamp', { last_verified: '2026-07-20T00:00:00.000Z', updated_at: 'not-a-date' }),
+    makeRow('never-checked', { price: null, price_verified: false, last_verified: null, updated_at: '2026-04-19T00:00:00.000Z', last_updated: '2026-04-19' }),
+    makeRow('date-only', { price: null, price_verified: false, last_verified: null, updated_at: null, last_updated: '2026-04-19' }),
+    makeRow('future-only', { price: null, price_verified: false, last_verified: null, updated_at: null, last_updated: '2099-01-01' }),
   ], NOW)
 
   assert.deepEqual(Object.fromEntries(pairs.map(pair => [pair.slug, pair.lastModified])), {
     'approved-late': '2026-07-20T03:00:00.000Z',
-    'checked-after-update': '2026-07-20T00:00:00.000Z',
-    'bad-update-stamp': '2026-07-20T00:00:00.000Z',
+    'checked-after-insert': '2026-07-20T00:00:00.000Z',
+    'future-stamp': '2026-07-20T00:00:00.000Z',
+    'future-date-only': '2026-07-20T00:00:00.000Z',
+    'bad-stamp': '2026-07-20T00:00:00.000Z',
+    'never-checked': '2026-04-19T00:00:00.000Z',
+    'date-only': '2026-04-19',
+    'future-only': null,
   })
 })

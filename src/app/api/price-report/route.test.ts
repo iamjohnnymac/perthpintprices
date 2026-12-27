@@ -53,28 +53,6 @@ describe('price-report intake preparation', () => {
     })
   })
 
-  it('refuses an observed_at that is not a real ISO calendar date', () => {
-    for (const observed_at of ['2026-02-30', '2026-04-31T10:00:00.000Z', '2026-13-01', 'Feb 30 2026', '13/12/2026', '']) {
-      const result = preparePriceReport({ pub_slug: 'test-pub', reported_price: 9, observed_at }, 'ip-hash')
-      assert.equal(result.ok, false, observed_at)
-      if (result.ok) continue
-      assert.equal(result.status, 400)
-      assert.equal(result.error, 'observed_at is invalid')
-    }
-  })
-
-  it('keeps a real observed_at, including a leap day and a local offset', () => {
-    for (const [observed_at, stored] of [
-      ['2028-02-29', '2028-02-29T00:00:00.000Z'],
-      ['2026-12-13T09:30:00+08:00', '2026-12-13T01:30:00.000Z'],
-    ]) {
-      const result = preparePriceReport({ pub_slug: 'test-pub', reported_price: 9, observed_at }, 'ip-hash')
-      assert.equal(result.ok, true, observed_at)
-      if (!result.ok) continue
-      assert.equal(result.value.insertData.observed_at, stored)
-    }
-  })
-
   it('forces outdated flags to stale_flag without requiring a price', () => {
     const result = preparePriceReport({
       pub_slug: 'test-pub',

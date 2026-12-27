@@ -15,6 +15,7 @@ export interface Pub {
   priceVerifiedAt: string | null
   priceConfidence: 'high' | 'medium' | 'low' | null
   lastUpdated?: string
+  updatedAt?: string
   sunsetSpot?: boolean
   priceVerified: boolean
   hasTab: boolean

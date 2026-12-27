@@ -11,17 +11,12 @@ function validTime(value: unknown): number | null {
   return Number.isFinite(time) ? time : null
 }
 
-// The checked date a visitor sees is when the price was seen, not when an admin
-// approved the report. observed_at is the reporter's own claim, so it cannot be
-// later than the report's arrival, and nothing can be later than now.
-export function reportEvidenceDate(
-  report: { observed_at?: unknown; created_at?: unknown },
-  nowDate: Date,
-): string {
+// The checked date a visitor sees is the day the report arrived, not the day an
+// admin approved it. created_at is set by the database. The reporter's own
+// observed_at is not used: it is unchecked input and can name any date.
+export function reportEvidenceDate(report: { created_at?: unknown }, nowDate: Date): string {
   const now = nowDate.getTime()
-  const created = validTime(report.created_at)
-  const seen = validTime(report.observed_at) ?? created ?? now
-  return new Date(Math.min(seen, created ?? now, now)).toISOString()
+  return new Date(Math.min(validTime(report.created_at) ?? now, now)).toISOString()
 }
 
 interface ReviewPriceReportArgs {
@@ -125,6 +120,9 @@ export async function reviewPriceReport(
     // as TBC). How far the price can be trusted is price_source and
     // price_confidence, written below.
     updatePayload.price_verified = true
+    // The page changes now, whatever day the price was seen: sitemap and
+    // structured-data dates read updated_at.
+    updatePayload.updated_at = now
     updatePayload.last_verified = checkedAt
     updatePayload.price_verified_at = checkedAt
     updatePayload.price_source = priceSource

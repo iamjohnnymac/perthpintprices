@@ -89,17 +89,9 @@ function optionalString(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null
 }
 
-// observed_at must be a real ISO calendar date. Date() rolls an impossible day
-// such as 30 February into March, which would store a date nobody reported.
 function parseOptionalDate(value: unknown): string | null {
+  if (value === undefined || value === null || value === '') return null
   if (typeof value !== 'string') return null
-  const text = value.trim()
-  const ymd = /^(\d{4})-(\d{2})-(\d{2})(?:$|[T ])/.exec(text)
-  if (!ymd) return null
-  const month = Number(ymd[2])
-  const day = Number(ymd[3])
-  const calendar = new Date(Date.UTC(Number(ymd[1]), month - 1, day))
-  if (calendar.getUTCMonth() !== month - 1 || calendar.getUTCDate() !== day) return null
-  const date = new Date(text)
+  const date = new Date(value)
   return Number.isNaN(date.getTime()) ? null : date.toISOString()
 }

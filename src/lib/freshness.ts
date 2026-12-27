@@ -91,11 +91,16 @@ export function formatVerifiedDate(lastVerified: string | null): string {
   return `Checked ${date.toLocaleDateString('en-AU', { day: 'numeric', month: 'short' })}`
 }
 
-/** The later of two timestamps. An absent or unreadable one is ignored. */
-export function laterTimestamp(a: string | null | undefined, b: string | null | undefined): string | null {
-  const timeA = a ? new Date(a).getTime() : NaN
-  const timeB = b ? new Date(b).getTime() : NaN
-  if (Number.isNaN(timeA)) return Number.isNaN(timeB) ? null : b!
-  if (Number.isNaN(timeB)) return a!
-  return timeB > timeA ? b! : a!
+/** The latest readable timestamp that is not in the future, or null. */
+export function latestTimestamp(values: Array<string | null | undefined>, now: Date = new Date()): string | null {
+  let latest: string | null = null
+  let latestTime = -Infinity
+  for (const value of values) {
+    if (!value) continue
+    const time = new Date(value).getTime()
+    if (Number.isNaN(time) || time > now.getTime() || time <= latestTime) continue
+    latest = value
+    latestTime = time
+  }
+  return latest
 }

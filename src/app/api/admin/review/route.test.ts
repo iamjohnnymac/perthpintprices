@@ -237,35 +237,31 @@ describe('admin price report checked date', () => {
     assert.ok(Date.parse(String(payload.last_updated)) > approvedAfter)
     assert.equal(historyInserts[0].changed_at, payload.last_updated)
     assert.equal(reportUpdates.at(-1)?.verified_at, payload.last_updated)
+    // The page-modified stamp is the approval instant, not the day the price was seen.
+    assert.equal(payload.updated_at, payload.last_updated)
   })
 
-  it('uses the date the reporter saw the price when it is earlier than the report', async () => {
-    const seen = '2026-12-11T09:00:00.000Z'
-    const { pubUpdates, historyInserts } = await reviewPrice(
-      { ...regularReport, created_at: REPORTED, observed_at: seen },
-      [haynes],
-      { action: 'approve' },
-    )
+  it('ignores the date the reporter typed, whatever it says', async () => {
+    for (const observed_at of ['2026-12-11T09:00:00.000Z', '2026-03-12T00:00:00.000Z', '2001-12-01T10:30:00.000Z', '2999-01-01T00:00:00.000Z']) {
+      const { pubUpdates, historyInserts } = await reviewPrice(
+        { ...regularReport, created_at: REPORTED, observed_at },
+        [haynes],
+        { action: 'approve' },
+      )
 
-    assert.equal(pubUpdates[0].payload.last_verified, seen)
-    assert.equal(pubUpdates[0].payload.price_verified_at, seen)
-    assert.equal(historyInserts[0].verified_at, seen)
+      assert.equal(pubUpdates[0].payload.last_verified, REPORTED, observed_at)
+      assert.equal(pubUpdates[0].payload.price_verified_at, REPORTED, observed_at)
+      assert.equal(historyInserts[0].verified_at, REPORTED, observed_at)
+    }
   })
 
-  it('does not accept a seen date later than the report or later than now', async () => {
-    const afterReport = await reviewPrice(
-      { ...regularReport, created_at: REPORTED, observed_at: '2026-12-14T00:00:00.000Z' },
+  it('never stamps a checked date later than the approval', async () => {
+    const { pubUpdates } = await reviewPrice(
+      { ...regularReport, created_at: '2999-01-01T00:00:00.000Z' },
       [haynes],
       { action: 'approve' },
     )
-    assert.equal(afterReport.pubUpdates[0].payload.last_verified, REPORTED)
-
-    const future = await reviewPrice(
-      { ...regularReport, observed_at: '2999-01-01T00:00:00.000Z' },
-      [haynes],
-      { action: 'approve' },
-    )
-    assert.equal(future.pubUpdates[0].payload.last_verified, future.pubUpdates[0].payload.last_updated)
+    assert.equal(pubUpdates[0].payload.last_verified, pubUpdates[0].payload.last_updated)
   })
 
   it('falls back to the approval time when the report carries no usable date', async () => {
