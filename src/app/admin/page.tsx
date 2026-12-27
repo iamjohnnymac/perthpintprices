@@ -8,9 +8,11 @@ import {
   Eye, EyeOff, LoaderCircle, Store, AudioWaveform, Search, ExternalLink
 } from 'lucide-react'
 import AndrewTestCall from './AndrewTestCall'
+import ApprovalPreview from './ApprovalPreview'
 
 import type { GooglePlaceMatch } from '@/lib/googlePlaces'
-import { formatCheckedDate, reportCheckedAt, reportSubmissionSourceLabel } from '@/lib/priceProvenance'
+import { reportSubmissionSourceLabel } from '@/lib/priceProvenance'
+import type { PriceReportKind, PriceReportValues, PubState } from '@/lib/priceReportApproval'
 
 /* ================================================================
    TYPES
@@ -51,6 +53,8 @@ interface DashboardData {
       observedAt: string | null
       status: string
       createdAt: string
+      kind: PriceReportKind
+      values: PriceReportValues | null
     }>
   }
   pubSubmissions: {
@@ -95,7 +99,7 @@ interface DashboardData {
     createdAt: string
   }>
   unpricedPubs: Array<{ name: string; suburb: string }>
-  pubsList: Array<{ slug: string; name: string }>
+  pubsList: PubState[]
   generatedAt: string
 }
 
@@ -541,25 +545,34 @@ function PlaceMatchPicker({
   )
 }
 
-function ReportsTab({ data, password, onRefresh }: { data: DashboardData; password: string; onRefresh: () => void }) {
+function ReportsTab({ data, password, onRefresh }: { data: DashboardData; password: string; onRefresh: () => Promise<void> }) {
   const [actionLoading, setActionLoading] = useState<string | null>(null)
-  const [actionError, setActionError] = useState<string | null>(null)
+  const [actionMessage, setActionMessage] = useState<{ text: string; isError: boolean } | null>(null)
   const [showUnpriced, setShowUnpriced] = useState(false)
   const [pubOverrides, setPubOverrides] = useState<Record<string, string>>({})
   const [pubSearches, setPubSearches] = useState<Record<string, string>>({})
   const [selectedPlaces, setSelectedPlaces] = useState<Record<string, GooglePlaceMatch>>({})
 
   const pubsList = data.pubsList || []
-  const pubSlugs = new Set(pubsList.map(p => p.slug))
+  const pubsBySlug = new Map(pubsList.map(p => [p.identity.slug, p]))
 
-  const handleReview = async (type: 'price_report' | 'pub_submission', id: string | number, action: 'approve' | 'reject') => {
+  const handleReview = async (
+    type: 'price_report' | 'pub_submission',
+    id: string | number,
+    action: 'approve' | 'reject',
+    target?: PubState,
+  ) => {
     const key = `${type}-${id}-${action}`
     setActionLoading(key)
-    setActionError(null)
+    setActionMessage(null)
     try {
       const payload: Record<string, unknown> = { type, id, action }
-      if (type === 'price_report' && action === 'approve' && pubOverrides[String(id)]) {
-        payload.target_slug = pubOverrides[String(id)]
+      if (type === 'price_report' && action === 'approve' && target) {
+        payload.target_slug = target.identity.slug
+        // The pub exactly as this page shows it. The server refuses the approval
+        // if any of it has changed.
+        payload.expected_identity = target.identity
+        payload.expected_before = target.fields
       }
       if (type === 'pub_submission' && action === 'approve' && selectedPlaces[String(id)]) {
         payload.place_id = selectedPlaces[String(id)].placeId
@@ -574,23 +587,28 @@ function ReportsTab({ data, password, onRefresh }: { data: DashboardData; passwo
       })
       const result = await res.json()
       if (!res.ok) {
-        setActionError(result.error || 'Action failed')
-      } else {
-        onRefresh()
+        setActionMessage({ text: result.error || 'Action failed', isError: true })
+      } else if (result.warning) {
+        setActionMessage({ text: result.warning, isError: false })
+      } else if (result.action === 'already_approved') {
+        setActionMessage({ text: 'That report was already approved. Nothing changed.', isError: false })
       }
     } catch {
-      setActionError('Network error')
+      setActionMessage({ text: 'No answer from the server. Check the status below before trying again.', isError: true })
     }
+    // Also after a failure: someone else may have handled the report, or the pub
+    // may have changed. Buttons stay disabled until the list is current.
+    await onRefresh()
     setActionLoading(null)
   }
 
   return (
     <div className="space-y-8">
-      {actionError && (
-        <div className="flex items-center gap-2 text-red font-mono text-[0.7rem] font-bold bg-red-pale border-2 border-red rounded-card px-3 py-2">
-          <TriangleAlert size={14} />
-          {actionError}
-          <button onClick={() => setActionError(null)} className="ml-auto hover:text-ink transition-colors"><X size={14} /></button>
+      {actionMessage && (
+        <div role="alert" className={`flex items-center gap-2 font-mono text-[0.7rem] font-bold border-2 rounded-card px-3 py-2 ${actionMessage.isError ? 'text-red bg-red-pale border-red' : 'text-ink bg-amber-pale border-amber'}`}>
+          <TriangleAlert size={14} className="shrink-0" />
+          {actionMessage.text}
+          <button onClick={() => setActionMessage(null)} aria-label="Dismiss" className="ml-auto hover:text-ink transition-colors"><X size={14} /></button>
         </div>
       )}
 
@@ -611,18 +629,15 @@ function ReportsTab({ data, password, onRefresh }: { data: DashboardData; passwo
             data.priceReports.recent.map((r, i) => {
               const isPending = r.status === 'pending'
               const approveKey = `price_report-${r.id}-approve`
-              // Stale flags and happy-hour prices carry no checked date; aggregator leads cannot be approved at all.
-              const isRegularPrice = r.reportType !== 'outdated_flag' && r.reportType !== 'happy_hour_report'
-                && r.submissionSource !== 'stale_flag' && r.submissionSource !== 'aggregator_lead'
-              // The date an approved regular price will carry, shown so Approve accepts it knowingly.
-              const checkedAt = reportCheckedAt(r.createdAt, new Date())
+              const target = pubsBySlug.get(pubOverrides[String(r.id)] || r.pubSlug)
+              const setsPrice = r.kind === 'regular' || r.kind === 'happy_hour'
               const rejectKey = `price_report-${r.id}-reject`
               return (
                 <div key={r.id} className={`px-4 py-4 ${i > 0 ? 'border-t-2 border-ink/10' : ''}`}>
                   <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
                     <div className="flex-1 min-w-0">
                       <p className="font-mono text-[0.85rem] font-bold text-ink">{r.pubSlug.replace(/-/g, ' ').replace(/\b\w/g, l => l.toUpperCase())}</p>
-                      {isPending && !pubSlugs.has(r.pubSlug) && !pubOverrides[String(r.id)] && (
+                      {isPending && !target && (
                         <p className="font-mono text-[0.6rem] font-bold text-red mt-1 flex items-center gap-1">
                           <TriangleAlert size={10} /> Pub not found — select the correct pub below
                         </p>
@@ -642,18 +657,18 @@ function ReportsTab({ data, password, onRefresh }: { data: DashboardData; passwo
                           {pubSearches[String(r.id)] && !pubOverrides[String(r.id)] && (
                             <div className="absolute z-10 top-full left-0 right-0 mt-1 bg-white border-2 border-ink rounded-card shadow-hard-sm max-h-32 overflow-y-auto">
                               {pubsList
-                                .filter(p => p.name.toLowerCase().includes((pubSearches[String(r.id)] || '').toLowerCase()))
+                                .filter(p => p.identity.name.toLowerCase().includes((pubSearches[String(r.id)] || '').toLowerCase()))
                                 .slice(0, 8)
                                 .map(p => (
                                   <button
-                                    key={p.slug}
+                                    key={p.identity.slug}
                                     onClick={() => {
-                                      setPubOverrides(prev => ({ ...prev, [String(r.id)]: p.slug }))
-                                      setPubSearches(prev => ({ ...prev, [String(r.id)]: p.name }))
+                                      setPubOverrides(prev => ({ ...prev, [String(r.id)]: p.identity.slug }))
+                                      setPubSearches(prev => ({ ...prev, [String(r.id)]: p.identity.name }))
                                     }}
                                     className="w-full text-left px-3 py-1.5 font-mono text-[0.7rem] text-ink hover:bg-amber-pale transition-colors"
                                   >
-                                    {p.name}
+                                    {p.identity.name}, {p.identity.suburb}
                                   </button>
                                 ))}
                             </div>
@@ -692,11 +707,9 @@ function ReportsTab({ data, password, onRefresh }: { data: DashboardData; passwo
                           </span>
                         )}
                       </div>
-                      {isPending && isRegularPrice && (
-                        <p className={`mt-1.5 font-mono text-[0.65rem] font-bold ${checkedAt ? 'text-ink' : 'text-red'}`}>
-                          {checkedAt
-                            ? `Will show as checked ${formatCheckedDate(checkedAt)}`
-                            : 'No usable report date, so this price cannot be approved. Reject it or ask for a fresh report.'}
+                      {isPending && setsPrice && !r.values && (
+                        <p className="mt-1.5 font-mono text-[0.65rem] font-bold text-red">
+                          No usable report date, so this price cannot be approved. Reject it or ask for a fresh report.
                         </p>
                       )}
                       {(r.evidenceText || r.sourceUrl) && (
@@ -716,6 +729,9 @@ function ReportsTab({ data, password, onRefresh }: { data: DashboardData; passwo
                           )}
                         </div>
                       )}
+                      {isPending && r.values && target && (
+                        <ApprovalPreview pub={target} values={r.values} reportSlug={r.pubSlug} />
+                      )}
                       <div className="flex items-center gap-2 mt-2">
                         <StatusBadge status={r.status} />
                         <span className="font-mono text-[0.6rem] text-gray-mid">{timeAgo(r.createdAt)}</span>
@@ -724,8 +740,8 @@ function ReportsTab({ data, password, onRefresh }: { data: DashboardData; passwo
                     {isPending && (
                       <div className="grid grid-cols-2 gap-2 w-full sm:flex sm:items-center sm:w-auto shrink-0">
                         <button
-                          onClick={() => handleReview('price_report', r.id, 'approve')}
-                          disabled={actionLoading !== null || (isRegularPrice && !checkedAt)}
+                          onClick={() => handleReview('price_report', r.id, 'approve', target)}
+                          disabled={actionLoading !== null || (setsPrice && (!r.values || !target))}
                           className="flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 bg-green text-white font-mono text-[0.65rem] font-bold uppercase tracking-[0.05em] border-3 border-ink rounded-card shadow-hard-sm hover:translate-x-[1px] hover:translate-y-[1px] hover:shadow-hard-hover disabled:opacity-50 transition-all"
                         >
                           {actionLoading === approveKey ? <LoaderCircle size={12} className="animate-spin" /> : <Check size={12} />}
