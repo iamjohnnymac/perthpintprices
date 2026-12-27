@@ -342,9 +342,14 @@ describe('approving', () => {
     assert.equal(JSON.stringify([report(REPORT.official), report(REPORT.happyHour), report(REPORT.secondRegular)]), otherReports)
   })
 
-  it('D1 keeps the beer on the pub when the report names none', () => {
-    assert.equal(approve(approval(REPORT.secondRegular, 1)).result, 'applied')
-    assert.deepEqual(pick(pub(1), ['price', 'beer_type']), { price: 9.8, beer_type: 'Old Lager' })
+  it('D1 clears the beer on the pub when the report names none', () => {
+    for (const unnamed of ['null', `''`]) {
+      sql(`update public.price_reports set beer_type = ${unnamed} where id = '${REPORT.secondRegular}';`)
+      assert.equal(approve(approval(REPORT.secondRegular, 1)).result, 'applied')
+      assert.deepEqual(pick(pub(1), ['price', 'beer_type']), { price: 9.8, beer_type: null })
+      assert.equal(report(REPORT.secondRegular).applied_before.fields.beer_type, 'Old Lager')
+      seed()
+    }
   })
 
   it('D2 a repeat writes nothing and returns the same ids', () => {

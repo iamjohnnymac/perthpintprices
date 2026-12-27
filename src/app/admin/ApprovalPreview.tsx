@@ -23,7 +23,7 @@ export default function ApprovalPreview({ pub, values, reportSlug }: {
     ]
     : [
       ['Pint', currentPrice(fields), money(values.price)],
-      ['Beer', fields.beer_type || 'Not named', values.beer_type || 'No change, the report names no beer'],
+      ['Beer', fields.beer_type || 'Not named', values.beer_type || (fields.beer_type ? 'Not stated; the current name will be cleared' : 'Not stated')],
       ['Source', describePriceSource(fields.price_source) || 'Not recorded', describePriceSource(values.price_source) || values.price_source],
       ['Checked', checked(fields.last_verified), checked(values.checked_at)],
       ['Happy hour', money(fields.happy_hour_price), 'No change'],

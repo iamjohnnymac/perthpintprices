@@ -66,7 +66,8 @@ create policy "Review links are written by the server only" on public.price_repo
 --                      No object may carry a key that is not listed for it.
 --                      Regular price: {path: "regular", price, price_source,
 --                      price_confidence, checked_at, beer_type}; a null
---                      beer_type leaves the pub's beer alone.
+--                      beer_type clears the pub's beer, because nothing says
+--                      the new price is for the old one.
 --                      Happy hour: {path: "happy_hour", happy_hour_price}.
 --
 -- Returns jsonb with a "result" of applied, already_applied, rejected, conflict,
@@ -292,7 +293,7 @@ begin
         price_confidence = v_confidence,
         last_verified = v_checked_at,
         price_verified_at = v_checked_at,
-        beer_type = coalesce(nullif(v_report.beer_type, ''), beer_type),
+        beer_type = nullif(v_report.beer_type, ''),
         last_updated = v_now,
         updated_at = v_now
     where id = v_pub.id;

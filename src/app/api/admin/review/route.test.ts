@@ -295,6 +295,24 @@ describe('approving a price report', () => {
     }
   })
 
+  // The confidence only depends on there being evidence and a link, so nothing
+  // else in the approval would notice a different one.
+  for (const [field, edited] of [
+    ['evidence_text', 'House Lager schooner 9'],
+    ['source_url', 'https://example.test/another-menu'],
+  ]) {
+    it(`refuses a report whose ${field} was edited after the queue loaded`, async () => {
+      const report = { ...officialReport, [field]: edited }
+      assert.deepEqual({ ...previewOf(report), [field]: null }, { ...previewOf(officialReport), [field]: null })
+      const client = reviewClient(report, { data: APPLIED })
+      const { status, body } = await review(client, { ...shown, expected_report: previewOf(officialReport) })
+
+      assert.equal(status, 409)
+      assert.match(body.error, /This report changed since the page loaded/)
+      assert.deepEqual([client.decisions, client.directWrites], [[], []])
+    })
+  }
+
   it('refuses an approval that does not say what the report looked like', async () => {
     for (const report of [regularReport, happyHourReport, staleFlag]) {
       const preview = previewOf(report)

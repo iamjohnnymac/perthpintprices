@@ -60,8 +60,8 @@ export async function reviewPriceReport(
     return { status: 400, body: { error: NO_EXPECTED_REPORT } }
   }
   // Only a pending report can still be applied. One that was already handled gets
-  // its real status below. A change after this read is caught by the database,
-  // which checks these values against the report it has locked.
+  // its real status below. The database checks the values it publishes again,
+  // against the report it has locked.
   if (!sameReport && report.status === 'pending') {
     return { status: 409, body: { error: REPORT_CHANGED } }
   }

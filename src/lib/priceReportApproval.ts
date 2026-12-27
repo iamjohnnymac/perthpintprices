@@ -46,7 +46,7 @@ export type PriceReportValues =
     price_source: PriceSource
     price_confidence: PriceConfidence
     checked_at: string
-    /** Null leaves the beer already on the pub. */
+    /** Null clears the beer on the pub: the report does not say what the price is for. */
     beer_type: string | null
   }
   | { path: 'happy_hour'; happy_hour_price: number }
@@ -63,6 +63,8 @@ export interface PriceReportPreview {
   price_source: PriceSource
   price_confidence: PriceConfidence
   checked_at: string | null
+  evidence_text: string | null
+  source_url: string | null
 }
 
 const IDENTITY_KEYS = ['id', 'slug', 'name', 'suburb'] as const
@@ -131,6 +133,8 @@ export function priceReportPreview(report: Record<string, any>, now: Date): Pric
     price_source: priceReportSource(report),
     price_confidence: priceReportConfidence(report),
     checked_at: priceReportCheckedAt(report, now),
+    evidence_text: report.evidence_text || null,
+    source_url: report.source_url || null,
   }
 }
 
