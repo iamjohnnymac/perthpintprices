@@ -42,3 +42,16 @@ test('buildArticleJsonLd can emit BlogPosting schema for articles', () => {
   assert.equal(jsonLd.datePublished, '2026-06-03T00:00:00.000+08:00')
   assert.equal(jsonLd.image, 'https://perthpintprices.com/og-image.png')
 })
+
+test('buildArticleJsonLd leaves the review date out when none is recorded', () => {
+  const jsonLd = buildArticleJsonLd({
+    url: 'https://perthpintprices.com/insights/pint-index',
+    headline: 'Perth Pint Index',
+    description: 'Track Perth pint prices.',
+    dateModified: '2026-05-31T00:00:00.000Z',
+    lastReviewed: null,
+  })
+
+  assert.equal('lastReviewed' in jsonLd.mainEntityOfPage, false)
+  assert.equal(jsonLd.dateModified, '2026-05-31T00:00:00.000Z')
+})

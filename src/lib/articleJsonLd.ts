@@ -5,7 +5,8 @@ interface ArticleJsonLdInput {
   headline: string
   description: string
   dateModified: string
-  lastReviewed: string
+  /** When a person or source last checked the content. Left out of the markup when null. */
+  lastReviewed: string | null
   datePublished?: string
   imageUrl?: string
   type?: 'Article' | 'BlogPosting'
@@ -31,7 +32,7 @@ export function buildArticleJsonLd({
     mainEntityOfPage: {
       '@type': 'WebPage',
       '@id': url,
-      lastReviewed,
+      ...(lastReviewed ? { lastReviewed } : {}),
     },
     author: {
       '@id': ORGANIZATION_ID,

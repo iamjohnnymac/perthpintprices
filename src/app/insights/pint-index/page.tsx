@@ -1,7 +1,7 @@
 import type { Metadata } from 'next'
 import BreadcrumbJsonLd from '@/components/BreadcrumbJsonLd'
 import { buildArticleJsonLd } from '@/lib/articleJsonLd'
-import { formatAudPrice, getPintPriceStats } from '@/lib/pintPriceStats'
+import { formatAudPrice, getLatestPriceCheck, getPintPriceStats } from '@/lib/pintPriceStats'
 import { getPricedSuburbCount, getSuburbExtremes } from '@/lib/suburbStats'
 import { getAllPubLastModifiedPairs } from '@/lib/supabase'
 import { getCachedPubs } from '@/lib/cachedPubs'
@@ -72,8 +72,10 @@ export default async function Page() {
     url: canonical,
     headline: 'Perth Pint Index: Live Beer Price Tracker',
     description,
+    // The page is built from venue rows, so any row change can modify it (the sitemap uses the same date).
+    // "Reviewed" says prices were checked, so it follows the newest price check instead.
     dateModified: latestPubModified,
-    lastReviewed: latestPubModified,
+    lastReviewed: getLatestPriceCheck(pubs),
   })
 
   return (
