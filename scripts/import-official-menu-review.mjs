@@ -5,6 +5,9 @@
  * Default mode is dry-run: it writes a local import plan and does not touch
  * Supabase. Use --write only after reviewing the plan.
  *
+ * Every row needs its own observed_at, the time the menu was read, as an ISO
+ * time with a zone. Rows without one are skipped and listed, never given a date here.
+ *
  * Usage:
  *   npm run import:official-menu-review
  *   npm run import:official-menu-review -- --file scripts/official-menu-review.suggested.json --write
@@ -13,9 +16,10 @@ import { createClient } from '@supabase/supabase-js'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { config } from 'dotenv'
 
+import { planOfficialMenuImport } from '../src/lib/officialMenuImport.ts'
+
 config({ path: '.env.local' })
 
-const IMPORTER_VERSION = 'official-menu-review-import-v1'
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://ifxkoblvgttelzboenpi.supabase.co'
 const args = process.argv.slice(2)
 const shouldWrite = args.includes('--write')
@@ -28,12 +32,8 @@ if (!Array.isArray(review.rows)) {
   throw new Error(`${reviewFile} must contain a review "rows" array`)
 }
 
-const approvedRows = review.rows
-  .filter((row) => decision === 'all' || row.decision === decision)
-  .filter(isImportableReviewRow)
-
-const observedAt = new Date().toISOString()
-const plannedRows = approvedRows.map((row) => toPriceReportRow(row, observedAt))
+const startedAt = new Date()
+const { matched, planned: plannedRows, skipped } = planOfficialMenuImport(review.rows, decision, startedAt)
 let existingRows = []
 let insertRows = plannedRows
 let inserted = 0
@@ -71,13 +71,14 @@ if (shouldWrite) {
 }
 
 const artifact = {
-  generated_at: observedAt,
+  generated_at: startedAt.toISOString(),
   mode: shouldWrite ? 'write' : 'dry_run',
   review_file: reviewFile,
   decision,
   summary: {
     review_rows: review.rows.length,
-    matched_rows: approvedRows.length,
+    matched_rows: matched,
+    skipped_rows: skipped.length,
     planned_rows: plannedRows.length,
     existing_official_menu_rows: existingRows.length,
     insertable_rows: insertRows.length,
@@ -85,6 +86,7 @@ const artifact = {
   },
   write_key_mode: writeKeyMode,
   rows: insertRows,
+  skipped,
 }
 
 writeFileSync(output, JSON.stringify(artifact, null, 2))
@@ -94,44 +96,13 @@ console.log(`Decision: ${decision}`)
 console.log(`Mode: ${shouldWrite ? 'write' : 'dry run (no writes)'}`)
 console.log(`Write key mode: ${writeKeyMode}`)
 console.log(`Planned rows: ${plannedRows.length}`)
+console.log(`Skipped rows: ${skipped.length}`)
+for (const row of skipped) {
+  console.log(`  - ${row.pub_slug || '(no pub_slug)'} $${row.price} ${row.beer_type || ''}: ${row.reason}`)
+}
 console.log(`Insertable rows: ${insertRows.length}`)
 console.log(`Inserted rows: ${inserted}`)
 console.log(`Output: ${output}`)
-
-function isImportableReviewRow(row) {
-  if (!row || typeof row !== 'object') return false
-  if (typeof row.pub_slug !== 'string' || !row.pub_slug.trim()) return false
-  if (typeof row.source_url !== 'string' || !row.source_url.trim()) return false
-  if (typeof row.evidence_text !== 'string' || !row.evidence_text.trim()) return false
-
-  const price = Number(row.price)
-  return Number.isFinite(price) && price >= 3 && price <= 30
-}
-
-function toPriceReportRow(row, observedAt) {
-  return {
-    pub_slug: row.pub_slug,
-    reported_price: Number(row.price),
-    beer_type: importBeerType(row.beer_type),
-    reporter_name: 'Official menu crawler',
-    report_type: 'price_report',
-    notes: `Official menu review import: ${row.decision}`,
-    submission_source: 'official_menu',
-    source_url: row.source_url,
-    evidence_text: row.evidence_text,
-    observed_at: observedAt,
-    raw_extraction: {
-      review_row: row,
-    },
-    extractor_version: IMPORTER_VERSION,
-  }
-}
-
-function importBeerType(value) {
-  const beerType = typeof value === 'string' ? value.trim() : ''
-  if (!beerType || /[\\()]/.test(beerType)) return 'On tap'
-  return beerType
-}
 
 function reportKey(row) {
   return [

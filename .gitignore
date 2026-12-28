@@ -61,9 +61,10 @@ scripts/official-menu-seeds-discovered*.json
 # Research agent data
 perth_pubs_pricing/
 
-# Supabase local config (but track migrations)
+# Supabase local config (but track migrations and their tests)
 supabase/*
 !supabase/migrations/
+!supabase/tests/
 
 # Throwaway photo-review / curation artifacts (downloaded images, contact sheets)
 .photo-review/

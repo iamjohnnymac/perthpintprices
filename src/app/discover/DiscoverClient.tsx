@@ -233,7 +233,7 @@ export default function DiscoverClient({
                         <p className="text-xs text-gray-mid">
                           {pub.suburb}
                           {userLocation && ` · ${formatDistance(getDistanceKm(userLocation.lat, userLocation.lng, pub.lat, pub.lng))}`}
-                          {' · '}{pub.beerType}
+                          {pub.beerType && ` · ${pub.beerType}`}
                         </p>
                       </div>
                     </div>

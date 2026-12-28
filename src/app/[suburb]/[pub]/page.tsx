@@ -2,7 +2,7 @@ import type { Metadata } from 'next'
 import { unstable_cache } from 'next/cache'
 import { notFound, permanentRedirect } from 'next/navigation'
 import { getPubBySlug, getIndexablePubSlugPairs, getLatestAndrewCallAtByPubId, getNearestPubFromList, getNearbyPubs, getSuburbAveragePrice, getVerifiedPricePubs } from '@/lib/supabase'
-import { getCachedSiteStats } from '@/lib/cachedPubs'
+import { getCachedSiteStats, VERIFIED_PRICE_PUBS_CACHE_TAG } from '@/lib/cachedPubs'
 import { getPriceRecency } from '@/lib/freshness'
 import { buildPubJsonLd } from '@/lib/pubJsonLd'
 import { toSuburbSlug } from '@/lib/urls'
@@ -30,7 +30,7 @@ const getCachedVerifiedPricePubs = unstable_cache(
   () => getVerifiedPricePubs(),
   ['verified-price-pubs'],
   {
-    tags: ['verified-price-pubs'],
+    tags: [VERIFIED_PRICE_PUBS_CACHE_TAG],
     revalidate: 3600,
   },
 )

@@ -1,41 +1,45 @@
-import { priceReportConfidence, priceReportSource, reportCheckedAt, reportSubmissionSource } from '@/lib/priceProvenance'
+import {
+  isSameReport, isSameValues, priceReportKind, priceReportValues, readExpectedReport, readExpectedState, toLoadedReport,
+} from '@/lib/priceReportApproval'
 import { toSuburbSlug } from '@/lib/urls'
 
-// Supabase reports an update that matched no row as a success, so every report
+// Supabase reports an update that matched no row as a success, so the stale-flag
 // update here asks for the row back and checks that it got one.
 const NOT_PENDING = 'This report is no longer pending. Reload to see its current status.'
 
+const NOT_FOUND = 'Report not found'
+
 const NO_REPORT_DATE = 'This report has no usable date, so its price cannot be given a checked date. Reject it, or ask for a fresh report.'
+
+const NO_EXPECTED_STATE = 'This approval did not say which pub and price it was looking at. Reload and try again.'
+
+const NO_EXPECTED_REPORT = 'This approval did not say what the report looked like. Reload and try again.'
+
+const REPORT_CHANGED = 'This report changed since the page loaded, so nothing was saved. Reload and check it again.'
+
+const CONFLICT = 'This pub has changed since the page loaded, so nothing was saved. Check its current details, then approve again.'
 
 interface ReviewPriceReportArgs {
   id: string | number
   action: string
   target_slug?: string
+  /** The target pub's id, slug, name and suburb as the admin saw them. */
+  expected_identity?: unknown
+  /** The columns this approval overwrites, as the admin saw them. */
+  expected_before?: unknown
+  /** The report as the admin's page loaded it: toLoadedReport() from the queue. */
+  expected_report?: unknown
+  /** What the page said approving would write: priceReportValues() from the queue. */
+  expected_values?: unknown
 }
 
 export async function reviewPriceReport(
   supabase: any,
-  { id, action, target_slug }: ReviewPriceReportArgs,
+  { id, action, target_slug, expected_identity, expected_before, expected_report, expected_values }: ReviewPriceReportArgs,
   nowDate = new Date(),
 ) {
-  const now = nowDate.toISOString()
-
   if (action === 'reject') {
-    const { data: rejected, error: rejectErr } = await supabase
-      .from('price_reports')
-      .update({ status: 'rejected', verified_at: now, verified_by: 'admin' })
-      .eq('id', id)
-      .eq('status', 'pending')
-      .select('id')
-
-    if (rejectErr) {
-      return { status: 500, body: { error: 'Failed to reject report: ' + rejectErr.message } }
-    }
-    if (!rejected || rejected.length === 0) {
-      return { status: 409, body: { error: NOT_PENDING } }
-    }
-
-    return { status: 200, body: { success: true, action: 'rejected' } }
+    return decide(supabase, { p_report_id: id, p_action: 'reject' })
   }
 
   if (action !== 'approve') {
@@ -46,35 +50,42 @@ export async function reviewPriceReport(
     .from('price_reports')
     .select('*')
     .eq('id', id)
-    .single()
+    .maybeSingle()
 
-  if (reportErr || !report) {
-    return { status: 404, body: { error: 'Report not found' } }
+  if (reportErr && !isMalformedId(reportErr)) {
+    return { status: 500, body: { error: 'Failed to read report: ' + reportErr.message } }
+  }
+  if (!report) {
+    return { status: 404, body: { error: NOT_FOUND } }
   }
 
-  // Only a pending report may be approved, so a repeat click on a stale admin
-  // row cannot write the pub a second time.
-  if (report.status !== 'pending') {
-    return { status: 409, body: { error: NOT_PENDING } }
+  const expectedReport = readExpectedReport(expected_report)
+  if (!expectedReport) {
+    return { status: 400, body: { error: NO_EXPECTED_REPORT } }
+  }
+  // A quick exit, not the guard: the report can still change after this read.
+  // review_price_report() makes the comparison that counts, on the row it has
+  // locked. One that was already handled gets its real status below.
+  if (report.status === 'pending' && !isSameReport(expectedReport, toLoadedReport(report))) {
+    return { status: 409, body: { error: REPORT_CHANGED } }
   }
 
-  const submissionSource = reportSubmissionSource(
-    report.submission_source,
-    report.notes,
-    report.report_type,
-  )
+  const kind = priceReportKind(report)
 
-  if (submissionSource === 'aggregator_lead') {
-    return {
-      status: 409,
-      body: { error: 'Aggregator leads need independent evidence before approval.' },
+  if (kind === 'aggregator_lead' || kind === 'stale_flag') {
+    if (report.status !== 'pending') {
+      return { status: 409, body: { error: NOT_PENDING } }
     }
-  }
+    if (kind === 'aggregator_lead') {
+      return {
+        status: 409,
+        body: { error: 'Aggregator leads need independent evidence before approval.' },
+      }
+    }
 
-  if (report.report_type === 'outdated_flag' || submissionSource === 'stale_flag') {
     const { data: reviewed, error: reviewErr } = await supabase
       .from('price_reports')
-      .update({ status: 'reviewed', verified_at: now, verified_by: 'admin' })
+      .update({ status: 'reviewed', verified_at: nowDate.toISOString(), verified_by: 'admin' })
       .eq('id', id)
       .eq('status', 'pending')
       .select('id')
@@ -91,106 +102,101 @@ export async function reviewPriceReport(
     return { status: 200, body: { success: true, action: 'reviewed', pubSlug: target_slug || report.pub_slug } }
   }
 
-  const slug = target_slug || report.pub_slug
-  const priceSource = priceReportSource(report)
-  const priceConfidence = priceReportConfidence(report)
-  const isHappyHour = report.report_type === 'happy_hour_report'
-  // A regular price takes the report's recorded date as its checked date. The
-  // admin saw that date on the queue row. Without a usable one, refuse before
-  // anything is written rather than pass approval day off as the checked date.
-  const checkedAt = isHappyHour ? null : reportCheckedAt(report.created_at, nowDate)
-  if (!isHappyHour && !checkedAt) {
+  const expected = readExpectedState(kind, expected_identity, expected_before)
+  if (!expected) {
+    return { status: 400, body: { error: NO_EXPECTED_STATE } }
+  }
+
+  // A report that was already handled gets its real status from the database, which
+  // needs no values for that. Without them nothing can be applied either, should
+  // the report be pending again by then: these would not be what the page showed.
+  const isPending = report.status === 'pending'
+  const values = isPending ? priceReportValues(report, nowDate) : null
+  // Without a usable date, refuse rather than pass approval day off as the
+  // checked date.
+  if (isPending && !values) {
     return { status: 409, body: { error: NO_REPORT_DATE } }
   }
-  const updatePayload: Record<string, unknown> = {
-    last_updated: now,
+  // The source of an old report comes from its notes, which are not in
+  // expected_report. The database only accepts the source and confidence that its
+  // locked row supports, so these are what the page showed or nothing is saved.
+  if (values && !isSameValues(expected_values, values)) {
+    return { status: 409, body: { error: REPORT_CHANGED } }
   }
 
-  if (isHappyHour) {
-    updatePayload.happy_hour_price = report.reported_price
-  } else {
-    updatePayload.price = report.reported_price
-    // price_verified is the switch that shows a price on the site (false reads
-    // as TBC). How far the price can be trusted is price_source and
-    // price_confidence, written below.
-    updatePayload.price_verified = true
-    // The page changes now, whatever its checked date says: sitemap and
-    // structured-data dates read updated_at.
-    updatePayload.updated_at = now
-    updatePayload.last_verified = checkedAt
-    updatePayload.price_verified_at = checkedAt
-    updatePayload.price_source = priceSource
-    updatePayload.price_confidence = priceConfidence
-    if (report.beer_type) {
-      updatePayload.beer_type = report.beer_type
+  return decide(supabase, {
+    p_report_id: id,
+    p_action: 'approve',
+    p_pub_id: expected.identity.id,
+    p_expected_identity: expected.identity,
+    p_expected_before: expected.fields,
+    p_values: values,
+    // What the page loaded, never the report read above.
+    p_expected_report: expectedReport,
+  })
+}
+
+/** Makes the decision in one database transaction and turns its result into a response. */
+async function decide(supabase: any, args: Record<string, unknown>) {
+  const { data, error } = await supabase.rpc('review_price_report', args)
+
+  if (error) {
+    if (isMalformedId(error)) return { status: 404, body: { error: NOT_FOUND } }
+    // 22023: the function refused what it was asked to write.
+    if (error.code === '22023') {
+      return { status: 400, body: { error: 'Nothing was saved: ' + error.message } }
     }
-  }
-
-  const { data: updatedPubs, error: pubErr } = await supabase
-    .from('pubs')
-    .update(updatePayload)
-    .eq('slug', slug)
-    .select('slug, suburb')
-
-  if (pubErr) {
-    return { status: 500, body: { error: 'Failed to update pub: ' + pubErr.message } }
-  }
-
-  if (!updatedPubs || updatedPubs.length === 0) {
-    return { status: 404, body: { error: `No pub found with slug "${slug}"` } }
-  }
-
-  // The pub row is written from here on. Later failures must still report the
-  // slug so the route expires the caches for the price that did change.
-  const suburb = updatedPubs[0]?.suburb
-  const suburbSlug = typeof suburb === 'string' && suburb.trim() ? toSuburbSlug(suburb) : null
-  const followUpErrors: string[] = []
-
-  if (!isHappyHour) {
-    const { data: pub, error: pubIdErr } = await supabase
-      .from('pubs')
-      .select('id')
-      .eq('slug', slug)
-      .single()
-
-    if (pubIdErr || !pub) {
-      followUpErrors.push('price history was not recorded')
-    } else {
-      const { error: historyErr } = await supabase.from('price_history').insert({
-        pub_id: pub.id,
-        price: report.reported_price,
-        change_type: 'update',
-        source: priceSource,
-        changed_at: now,
-        verified_at: checkedAt,
-        confidence: priceConfidence,
-      })
-      if (historyErr) followUpErrors.push('price history was not recorded: ' + historyErr.message)
-    }
-  }
-
-  const { data: verified, error: verifyErr } = await supabase
-    .from('price_reports')
-    .update({ status: 'verified', verified_at: now, verified_by: 'admin' })
-    .eq('id', id)
-    .select('id')
-  if (verifyErr) {
-    followUpErrors.push('the report could not be marked verified: ' + verifyErr.message)
-  } else if (!verified || verified.length === 0) {
-    followUpErrors.push('the report could not be marked verified')
-  }
-
-  if (followUpErrors.length > 0) {
+    // An error with a code came from the database, which rolled everything back.
+    // Without one the answer was lost, and the decision may have gone through.
     return {
       status: 500,
       body: {
-        error: `The pub price was updated, but ${followUpErrors.join('; ')}. Do not approve or reject this report again. Reload to see its current status.`,
-        pubUpdated: true,
-        pubSlug: slug,
-        suburbSlug,
+        error: error.code
+          ? 'Nothing was saved: ' + error.message
+          : 'The database did not confirm this decision. Reload to see the current status of the report. Trying again cannot apply it twice.',
       },
     }
   }
 
-  return { status: 200, body: { success: true, action: 'approved', pubSlug: slug, suburbSlug } }
+  switch (data?.result) {
+    case 'applied': {
+      const suburb = data.pub_suburb
+      return {
+        status: 200,
+        body: {
+          success: true,
+          action: 'approved',
+          pubSlug: data.pub_slug,
+          suburbSlug: typeof suburb === 'string' && suburb.trim() ? toSuburbSlug(suburb) : null,
+          pubId: data.pub_id,
+          historyId: data.history_id,
+          checkedAt: data.checked_at,
+        },
+      }
+    }
+    case 'already_applied':
+      return {
+        status: 200,
+        body: { success: true, action: 'already_approved', pubId: data.pub_id, historyId: data.history_id },
+      }
+    case 'rejected':
+      return { status: 200, body: { success: true, action: 'rejected' } }
+    case 'conflict':
+      return { status: 409, body: { error: CONFLICT, found: data.found } }
+    case 'report_changed':
+      return { status: 409, body: { error: REPORT_CHANGED } }
+    case 'not_pending':
+      return { status: 409, body: { error: NOT_PENDING } }
+    case 'not_found':
+      return { status: 404, body: { error: NOT_FOUND } }
+    case 'pub_not_found':
+      return { status: 404, body: { error: 'That pub no longer exists, so nothing was saved.' } }
+    default:
+      return { status: 500, body: { error: 'The database gave an unexpected answer. Reload to see the current status of the report.' } }
+  }
+}
+
+/** The id is not a uuid at all, so no report can have it. */
+function isMalformedId(error: { code?: string }): boolean {
+  return error.code === '22P02'
 }

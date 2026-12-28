@@ -6,6 +6,7 @@ import {
   formatCheckedDate,
   normalizeReportSubmissionSource,
   normalizePriceConfidence,
+  priceReportCheckedAt,
   priceReportConfidence,
   priceReportSource,
   reportCheckedAt,
@@ -137,5 +138,42 @@ describe('price provenance helpers', () => {
     ]) {
       assert.equal(reportCheckedAt(value, now), null, String(value))
     }
+  })
+
+  it('reads four-digit years from the first moment of year 1, as the database does', () => {
+    const now = new Date('2026-12-27T04:00:00.000Z')
+
+    for (const value of ['0001-01-01T00:00:00+00:00', '0001-01-01T00:00:00.000001+00:00', '0001-01-01T08:00:00+08:00']) {
+      assert.equal(reportCheckedAt(value, now), value)
+    }
+    for (const value of [
+      '0001-12-31T23:59:59.999999+00:00 BC', '0044-03-15T12:00:00+00:00 BC',
+      '0000-12-31T23:59:59.999999+00:00', '0000-01-01T00:00:00Z', '0000-12-31T23:00:00-08:00', '0001-01-01T07:59:59+08:00',
+    ]) {
+      assert.equal(reportCheckedAt(value, now), null, value)
+    }
+  })
+})
+
+describe('priceReportCheckedAt', () => {
+  const now = new Date('2026-12-27T08:00:00.000Z')
+  const created_at = '2026-12-13T03:20:00.123456+00:00'
+  const official = { submission_source: 'official_menu', created_at }
+
+  it('uses the observation time of an official menu, to the microsecond, up to the arrival itself', () => {
+    for (const observed_at of ['2026-12-11T09:30:00.654321+00:00', '2026-12-13T03:20:00.123455+00:00', '2026-12-13T11:20:00.123456+08:00']) {
+      assert.equal(priceReportCheckedAt({ ...official, observed_at }, now), observed_at)
+    }
+    assert.equal(priceReportCheckedAt({ ...official, observed_at: '2026-12-13T03:20:00.123457+00:00' }, now), created_at)
+  })
+
+  it('uses the arrival for every other source, and null when the arrival is unusable', () => {
+    const observed_at = '2026-12-11T09:30:00+00:00'
+    assert.equal(priceReportCheckedAt({ submission_source: 'manual', created_at, observed_at }, now), created_at)
+    assert.equal(priceReportCheckedAt({ created_at, observed_at, notes: 'official menu' }, now), created_at)
+    assert.equal(priceReportCheckedAt(official, now), created_at)
+    assert.equal(priceReportCheckedAt({ submission_source: 'official_menu', observed_at }, now), null)
+    assert.equal(priceReportCheckedAt({ ...official, created_at: null, observed_at }, now), null)
+    assert.equal(priceReportCheckedAt({ ...official, created_at: '2999-01-01T00:00:00Z', observed_at }, now), null)
   })
 })

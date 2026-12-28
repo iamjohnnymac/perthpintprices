@@ -163,7 +163,7 @@ export default function TonightsMoves({ pubs, userLocation }: TonightsMovesProps
                 <div className="flex items-center justify-between">
                   <div>
                     <Link href={pubUrl(marketTip)} className="font-body text-sm font-bold text-ink hover:text-amber transition-colors no-underline">{marketTip.name}</Link>
-                    <p className="font-body text-[0.7rem] text-gray-mid">{marketTip.suburb}{userLocation && ` · ${formatDistance(getDistanceKm(userLocation.lat, userLocation.lng, marketTip.lat, marketTip.lng))}`} · {marketTip.beerType}</p>
+                    <p className="font-body text-[0.7rem] text-gray-mid">{marketTip.suburb}{userLocation && ` · ${formatDistance(getDistanceKm(userLocation.lat, userLocation.lng, marketTip.lat, marketTip.lng))}`}{marketTip.beerType && ` · ${marketTip.beerType}`}</p>
                   </div>
                   <div className="text-right">
                     {(() => {
@@ -194,7 +194,7 @@ export default function TonightsMoves({ pubs, userLocation }: TonightsMovesProps
                       <span className={`font-mono text-[0.65rem] font-bold w-4 ${i === 0 ? 'text-amber' : 'text-gray-mid'}`}>{i === 0 ? '\u2605' : `${i + 1}`}</span>
                       <div className="min-w-0">
                         <span className="font-body text-sm font-bold text-ink group-hover:text-amber transition-colors truncate block">{pub.name}</span>
-                        <p className="font-body text-[0.7rem] text-gray-mid">{pub.suburb}{userLocation && ` · ${formatDistance(getDistanceKm(userLocation.lat, userLocation.lng, pub.lat, pub.lng))}`} · {pub.beerType}</p>
+                        <p className="font-body text-[0.7rem] text-gray-mid">{pub.suburb}{userLocation && ` · ${formatDistance(getDistanceKm(userLocation.lat, userLocation.lng, pub.lat, pub.lng))}`}{pub.beerType && ` · ${pub.beerType}`}</p>
                       </div>
                     </div>
                     <span className="font-mono text-[1rem] font-extrabold text-ink flex-shrink-0">{pub.price !== null ? `$${pub.price.toFixed(2)}` : 'TBC'}</span>
