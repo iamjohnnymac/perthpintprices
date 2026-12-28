@@ -101,6 +101,36 @@ function question(seed: string, kind: 'cheapest' | 'average' | 'happyHour' | 'ne
   return seededVariant(`${seed}:${kind}`, pools[kind])
 }
 
+/**
+ * Search title and description for a suburb page. Any count beside a price is the number of pubs
+ * with a checked price, never the number listed.
+ */
+export function getSuburbMetaText(
+  suburb: Pick<SuburbInfo, 'name' | 'pubCount'>,
+  story: Pick<SuburbStory, 'verifiedCount' | 'minPrice' | 'cheapestPub' | 'suburbAvgPrice'>,
+): { title: string; description: string } {
+  const { name, pubCount } = suburb
+  const { verifiedCount, minPrice, cheapestPub, suburbAvgPrice } = story
+  const listed = `${pubCount} ${pubCount === 1 ? 'pub' : 'pubs'}`
+
+  if (minPrice === null || !cheapestPub || suburbAvgPrice === null) {
+    return {
+      title: `Pints in ${name}: ${pubCount} ${pubCount === 1 ? 'Pub' : 'Pubs'} Listed`,
+      description: `${listed} listed in ${name}, Perth. No checked pint price there yet. See nearby suburbs or report a price.`,
+    }
+  }
+
+  return {
+    title: `Cheapest Pints in ${name}: ${verifiedCount} ${verifiedCount === 1 ? 'Pub' : 'Pubs'} from $${minPrice.toFixed(2)}`,
+    description: [
+      `Checked pint prices for ${verifiedCount} of ${listed} in ${name}, Perth.`,
+      `Cheapest checked pint: $${minPrice.toFixed(2)} at ${cheapestPub.name}.`,
+      `Checked average: $${suburbAvgPrice.toFixed(2)}.`,
+      'Find the best deals near you.',
+    ].join(' '),
+  }
+}
+
 export function getSuburbStory(input: SuburbStoryInput): SuburbStory {
   const { suburb, pubs, nearbySuburbs, perthAvgPrice, suburbSlug } = input
   const verifiedPubs = pubs

@@ -308,7 +308,7 @@ export default function SuburbClient({ suburb, pubs, nearbySuburbs, perthAvgPric
                 >
                   <span className="font-mono text-[0.72rem] font-bold text-ink group-hover:text-amber transition-colors">{ns.name}</span>
                   <span className="text-[0.62rem] text-gray-mid ml-1.5">
-                    {ns.pubCount} {ns.pubCount === 1 ? 'pub' : 'pubs'}
+                    {ns.verifiedCount > 0 && `${ns.verifiedCount} of `}{ns.pubCount} {ns.pubCount === 1 ? 'pub' : 'pubs'}{ns.verifiedCount > 0 && ' checked'}
                     {ns.cheapestPrice !== 'TBC' && ` · from $${ns.cheapestPrice}`}
                     {avgNum > 0 && Number(ns.avgPrice) > 0 && (
                       Number(ns.avgPrice) < avgNum

@@ -2,7 +2,7 @@ import { Metadata } from 'next'
 import { notFound } from 'next/navigation'
 import { getCachedPubs, getCachedSuburbBySlug } from '@/lib/cachedPubs'
 import { getSuburbPubs, getNearbySuburbs, getSiteStats } from '@/lib/supabase'
-import { getSuburbStory } from '@/lib/suburbStory'
+import { getSuburbMetaText, getSuburbStory } from '@/lib/suburbStory'
 import { slimPubForList } from '@/lib/pubPhoto'
 import { absoluteSuburbUrl } from '@/lib/urls'
 import { getSuburbIndexability } from '@/lib/suburbIndexability'
@@ -45,20 +45,7 @@ export async function generateMetadata(props: PageProps): Promise<Metadata> {
   })
   const indexability = getSuburbIndexability({ legitimatePubCount: pubs.length })
 
-  const priceText = suburbStory.minPrice !== null
-    ? `${suburb.pubCount} Pubs from $${suburbStory.minPrice.toFixed(2)}`
-    : `${suburb.pubCount} Pubs`
-  const title = `Cheapest Pints in ${suburb.name}: ${priceText}`
-
-  const descParts = [`Compare pint prices across ${suburb.pubCount} pubs in ${suburb.name}, Perth.`]
-  if (suburbStory.minPrice !== null && suburbStory.cheapestPub) {
-    descParts.push(`Cheapest checked pint: $${suburbStory.minPrice.toFixed(2)} at ${suburbStory.cheapestPub.name}.`)
-  }
-  if (suburbStory.suburbAvgPrice !== null) {
-    descParts.push(`Checked average: $${suburbStory.suburbAvgPrice.toFixed(2)}.`)
-  }
-  descParts.push('Find the best deals near you.')
-  const description = descParts.join(' ')
+  const { title, description } = getSuburbMetaText(suburb, suburbStory)
 
   return {
     title,
