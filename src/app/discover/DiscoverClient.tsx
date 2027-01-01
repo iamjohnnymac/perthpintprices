@@ -13,7 +13,7 @@ import { Beer, Clock, Tag, Star } from 'lucide-react'
 import LucideIcon from '@/components/LucideIcon'
 import { pubUrl } from '@/lib/urls'
 import { isDadBar } from '@/lib/pubPicks'
-import { getVerifiedRegularPubs } from '@/lib/pintPriceStats'
+import { getPintPriceStats } from '@/lib/pintPriceStats'
 import ArticleRail from '@/components/ArticleRail'
 import { DISCOVER_BEST_BUYS_HREF } from '@/lib/internalLinks'
 
@@ -123,10 +123,9 @@ export default function DiscoverClient({
   }), [pubs, verifiedPubs])
 
   const cityStats = useMemo(() => {
-    const prices = verifiedPubs.map(p => p.price!).sort((a, b) => a - b)
-    const median = prices.length ? prices[Math.floor((prices.length - 1) / 2)] : null
-    return { venueCount: pubs.length, checkedCount: getVerifiedRegularPubs(pubs).length, median, cheapest: bestBuys[0] ?? null }
-  }, [pubs, verifiedPubs, bestBuys])
+    const { trackedCount, verifiedCount, medianPrice } = getPintPriceStats(pubs)
+    return { venueCount: trackedCount, checkedCount: verifiedCount, median: medianPrice, cheapest: bestBuys[0] ?? null }
+  }, [pubs, bestBuys])
 
   // ─── Loading State ───
   if (isLoading) {
@@ -153,9 +152,10 @@ export default function DiscoverClient({
             ════════════════════════════════════════════ */}
         <section className="pt-8 sm:pt-10 mb-10 sm:mb-14">
           <p className="font-body text-[0.95rem] leading-relaxed text-ink">
-            We have a checked pint price for {cityStats.checkedCount} of the {cityStats.venueCount} Perth pubs we list.
-            {cityStats.cheapest && cityStats.median !== null && (
-              <> Right now the cheapest verified pint is <span className="font-mono font-bold">${cityStats.cheapest.price!.toFixed(2)}</span> at {cityStats.cheapest.name}, in {cityStats.cheapest.suburb}. The median across the city sits at <span className="font-mono font-bold">${cityStats.median.toFixed(2)}</span>.</>
+            We have a checked regular pint price for {cityStats.checkedCount} of the {cityStats.venueCount} Perth pubs we list
+            {cityStats.median !== null && <>, and the median is <span className="font-mono font-bold">${cityStats.median.toFixed(2)}</span></>}.
+            {cityStats.cheapest && (
+              <> Right now the cheapest verified pint is <span className="font-mono font-bold">${cityStats.cheapest.price!.toFixed(2)}</span>{cityStats.cheapest.price !== cityStats.cheapest.regularPrice && ' on happy hour'} at {cityStats.cheapest.name}, in {cityStats.cheapest.suburb}.</>
             )}
           </p>
           <p className="font-body text-[0.9rem] leading-relaxed text-gray-mid mt-3">
