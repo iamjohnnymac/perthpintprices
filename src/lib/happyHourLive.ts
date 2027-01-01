@@ -58,6 +58,25 @@ export function formatHappyHourDays(days: string | null): string {
   return uniq.map(i => shortByIndex[i]).join(', ')
 }
 
+/** Format a stored 24-hour time ("16:30:00") as "4:30pm", or "4pm" on the hour. */
+export function formatHappyHourClock(value: string | null): string | null {
+  if (!value) return null
+  const [hourValue, minuteValue = '0'] = value.split(':')
+  const hour = Number(hourValue)
+  const minute = Number(minuteValue)
+  if (!Number.isFinite(hour) || !Number.isFinite(minute)) return null
+  const period = hour >= 12 ? 'pm' : 'am'
+  const hour12 = hour > 12 ? hour - 12 : hour === 0 ? 12 : hour
+  return minute > 0 ? `${hour12}:${String(minute).padStart(2, '0')}${period}` : `${hour12}${period}`
+}
+
+/** Format a happy-hour window as "4:30pm - 5:30pm". Empty when either end is missing. */
+export function formatHappyHourTime(start: string | null, end: string | null): string {
+  const from = formatHappyHourClock(start)
+  const to = formatHappyHourClock(end)
+  return from && to ? `${from} - ${to}` : ''
+}
+
 function parseDayRange(days: string): number[] {
   const d = days.toLowerCase().trim()
   

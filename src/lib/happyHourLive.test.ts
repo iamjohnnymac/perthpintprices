@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { getHappyHourStatus } from './happyHourLive'
+import { formatHappyHourClock, formatHappyHourTime, getHappyHourStatus } from './happyHourLive'
 
 describe('getHappyHourStatus', () => {
   it('activates weekend happy hours with half-hour boundaries', () => {
@@ -55,5 +55,29 @@ describe('getHappyHourStatus', () => {
     assert.equal(status.startsInMinutes, null)
     assert.equal(status.minutesRemaining, null)
     assert.equal(status.countdown, null)
+  })
+})
+
+describe('formatHappyHourTime', () => {
+  it('keeps the minutes on half-hour boundaries', () => {
+    assert.equal(formatHappyHourTime('16:30:00', '17:30:00'), '4:30pm - 5:30pm')
+    assert.equal(formatHappyHourTime('16:30:00', '18:00:00'), '4:30pm - 6pm')
+  })
+
+  it('prints whole hours without minutes', () => {
+    assert.equal(formatHappyHourTime('16:00:00', '17:00:00'), '4pm - 5pm')
+    assert.equal(formatHappyHourTime('11:00', '12:00'), '11am - 12pm')
+  })
+
+  it('prints a 23:59 finish and midnight', () => {
+    assert.equal(formatHappyHourTime('11:00:00', '23:59:00'), '11am - 11:59pm')
+    assert.equal(formatHappyHourClock('00:00:00'), '12am')
+  })
+
+  it('prints nothing when either end is missing or unreadable', () => {
+    assert.equal(formatHappyHourTime(null, '17:00:00'), '')
+    assert.equal(formatHappyHourTime('16:00:00', null), '')
+    assert.equal(formatHappyHourTime('late', '17:00:00'), '')
+    assert.equal(formatHappyHourClock(null), null)
   })
 })

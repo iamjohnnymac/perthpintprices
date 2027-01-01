@@ -8,7 +8,7 @@ import WatchlistButton from '@/components/WatchlistButton'
 import PriceHistory from '@/components/PriceHistory'
 import GoodToKnow from '@/components/GoodToKnow'
 import SubmitPubForm from '@/components/SubmitPubForm'
-import { formatHappyHourDays } from '@/lib/happyHourLive'
+import { formatHappyHourClock, formatHappyHourDays, formatHappyHourTime } from '@/lib/happyHourLive'
 import Footer from '@/components/Footer'
 import { pubUrl, suburbUrl } from '@/lib/urls'
 import { resizeGooglePhoto } from '@/lib/pubPhoto'
@@ -41,31 +41,9 @@ function formatLastVerifiedDate(dateStr: string): string {
   })
 }
 
-function formatHappyHourTime(start: string | null, end: string | null): string {
-  if (!start || !end) return ''
-  const fmt = (t: string) => {
-    const h = parseInt(t.split(':')[0])
-    const period = h >= 12 ? 'pm' : 'am'
-    const h12 = h > 12 ? h - 12 : h === 0 ? 12 : h
-    return `${h12}${period}`
-  }
-  return `${fmt(start)} - ${fmt(end)}`
-}
-
 function formatReadableHappyHourDays(days: string | null): string | null {
   if (!days) return null
   return formatHappyHourDays(days).replace(/,\s*/g, ', ')
-}
-
-function formatHappyHourVoiceTime(value: string | null): string | null {
-  if (!value) return null
-  const [hourValue, minuteValue = '0'] = value.split(':')
-  const hour = Number(hourValue)
-  const minute = Number(minuteValue)
-  if (!Number.isFinite(hour) || !Number.isFinite(minute)) return null
-  const period = hour >= 12 ? 'pm' : 'am'
-  const hour12 = hour > 12 ? hour - 12 : hour === 0 ? 12 : hour
-  return minute > 0 ? `${hour12}:${String(minute).padStart(2, '0')}${period}` : `${hour12}${period}`
 }
 
 type PubFaq = {
@@ -161,8 +139,8 @@ export default function PubDetailClient({
       ? `${pub.name} pours a $${pub.happyHourPrice.toFixed(2)} pint during happy hour${hhWindowText ? ` (${hhWindowText})` : ''}. Standard price not confirmed yet.`
       : null
   const happyHourDaysText = formatReadableHappyHourDays(pub.happyHourDays)
-  const happyHourStartText = formatHappyHourVoiceTime(pub.happyHourStart)
-  const happyHourEndText = formatHappyHourVoiceTime(pub.happyHourEnd)
+  const happyHourStartText = formatHappyHourClock(pub.happyHourStart)
+  const happyHourEndText = formatHappyHourClock(pub.happyHourEnd)
   const cheaperNearbyList = currentPrice === null
     ? []
     : nearbyPubs
