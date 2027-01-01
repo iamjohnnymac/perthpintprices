@@ -308,13 +308,20 @@ export default function SuburbClient({ suburb, pubs, nearbySuburbs, perthAvgPric
                 >
                   <span className="font-mono text-[0.72rem] font-bold text-ink group-hover:text-amber transition-colors">{ns.name}</span>
                   <span className="text-[0.62rem] text-gray-mid ml-1.5">
-                    {ns.verifiedCount > 0 && `${ns.verifiedCount} of `}{ns.pubCount} {ns.pubCount === 1 ? 'pub' : 'pubs'}{ns.verifiedCount > 0 && ' checked'}
-                    {ns.cheapestPrice !== 'TBC' && ` · from $${ns.cheapestPrice}`}
+                    {/* Pills stay on one line, so narrow screens drop the count first, then the comparison. */}
+                    {ns.verifiedCount > 0 ? (
+                      <>
+                        <span className="hidden sm:inline">{ns.verifiedCount} of {ns.pubCount} {ns.pubCount === 1 ? 'pub' : 'pubs'} checked · </span>
+                        from ${ns.cheapestPrice}
+                      </>
+                    ) : (
+                      <>{ns.pubCount} {ns.pubCount === 1 ? 'pub' : 'pubs'}</>
+                    )}
                     {avgNum > 0 && Number(ns.avgPrice) > 0 && (
                       Number(ns.avgPrice) < avgNum
-                        ? <span className="text-green ml-1">cheaper</span>
+                        ? <span className="hidden min-[360px]:inline text-green ml-1">cheaper</span>
                         : Number(ns.avgPrice) > avgNum
-                          ? <span className="text-red/70 ml-1">pricier</span>
+                          ? <span className="hidden min-[360px]:inline text-red/70 ml-1">pricier</span>
                           : null
                     )}
                   </span>
