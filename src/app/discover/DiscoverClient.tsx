@@ -13,6 +13,8 @@ import { Beer, Clock, Tag, Star } from 'lucide-react'
 import LucideIcon from '@/components/LucideIcon'
 import { pubUrl } from '@/lib/urls'
 import { isDadBar } from '@/lib/pubPicks'
+import { getPintPriceStats } from '@/lib/pintPriceStats'
+import { prepareDiscoverPubs } from '@/lib/discoverPubs'
 import ArticleRail from '@/components/ArticleRail'
 import { DISCOVER_BEST_BUYS_HREF } from '@/lib/internalLinks'
 
@@ -57,7 +59,7 @@ export default function DiscoverClient({
         setCrowdReports(await getCrowdLevels())
       } else {
         const [pubData, crowdData] = await Promise.all([getPubs(), getCrowdLevels()])
-        setPubs(pubData)
+        setPubs(prepareDiscoverPubs(pubData))
         setCrowdReports(crowdData)
       }
       setIsLoading(false)
@@ -121,11 +123,8 @@ export default function DiscoverClient({
     happy: pubs.filter(p => p.happyHour !== null && p.happyHour !== '').length,
   }), [pubs, verifiedPubs])
 
-  const cityStats = useMemo(() => {
-    const prices = verifiedPubs.map(p => p.price!).sort((a, b) => a - b)
-    const median = prices.length ? prices[Math.floor((prices.length - 1) / 2)] : null
-    return { venueCount: pubs.length, median, cheapest: bestBuys[0] ?? null }
-  }, [pubs, verifiedPubs, bestBuys])
+  // Regular prices only, so nothing in the introduction changes while the page is open.
+  const cityStats = useMemo(() => getPintPriceStats(pubs), [pubs])
 
   // ─── Loading State ───
   if (isLoading) {
@@ -151,12 +150,14 @@ export default function DiscoverClient({
             0. ANSWER-FIRST STANDFIRST
             ════════════════════════════════════════════ */}
         <section className="pt-8 sm:pt-10 mb-10 sm:mb-14">
-          <p className="font-body text-[0.95rem] leading-relaxed text-ink">
-            We track the price of a pint across {cityStats.venueCount} Perth pubs and check them often enough to be worth trusting.
-            {cityStats.cheapest && cityStats.median !== null && (
-              <> Right now the cheapest verified pint is <span className="font-mono font-bold">${cityStats.cheapest.price!.toFixed(2)}</span> at {cityStats.cheapest.name}, in {cityStats.cheapest.suburb}. The median across the city sits at <span className="font-mono font-bold">${cityStats.median.toFixed(2)}</span>.</>
-            )}
-          </p>
+          {pubs.length > 0 && (
+            <p className="font-body text-[0.95rem] leading-relaxed text-ink">
+              We have a checked regular pint price for {cityStats.verifiedCount} of the {cityStats.trackedCount} Perth pubs we list.
+              {cityStats.cheapestPub && (
+                <> The cheapest is <span className="font-mono font-bold">${cityStats.minPrice!.toFixed(2)}</span> at {cityStats.cheapestPub.name}, in {cityStats.cheapestPub.suburb}, and the median is <span className="font-mono font-bold">${cityStats.medianPrice!.toFixed(2)}</span>.</>
+              )}
+            </p>
+          )}
           <p className="font-body text-[0.9rem] leading-relaxed text-gray-mid mt-3">
             The practical layer the glossy bar guides skip — not the fit-out or the cocktail list, just what a pint costs, when it&apos;s cheaper, and where&apos;s cheaper nearby. Prices come from punters reporting in and from Andrew, our recorded line that rings pubs and asks. Each one carries the date we last checked.
           </p>
