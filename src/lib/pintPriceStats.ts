@@ -1,4 +1,5 @@
 import type { Pub } from '@/types/pub'
+import { latestTimestamp } from './freshness'
 
 export interface PintPriceStats {
   trackedCount: number
@@ -17,6 +18,15 @@ export function getVerifiedRegularPubs(pubs: Pub[]): Pub[] {
   return pubs
     .filter(pub => pub.priceVerified && pub.regularPrice !== null)
     .sort((a, b) => (a.regularPrice ?? Number.MAX_VALUE) - (b.regularPrice ?? Number.MAX_VALUE))
+}
+
+/**
+ * When the newest price in the index was checked, or null when no check is recorded.
+ * Reads the price check only: `updatedAt` moves on any edit to a venue, such as a new website address.
+ */
+export function getLatestPriceCheck(pubs: Pub[], now?: Date): string | null {
+  const latest = latestTimestamp(getVerifiedRegularPubs(pubs).map(pub => pub.priceVerifiedAt), now)
+  return latest && new Date(latest).toISOString()
 }
 
 function getMedian(prices: number[]): number | null {
